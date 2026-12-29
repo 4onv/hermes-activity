@@ -1,0 +1,129 @@
+"""Read recent activity across profiles and boards."""
+import json
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+
+from fastapi import APIRouter
+from hermes_constants import get_default_hermes_root
+
+router = APIRouter()
+FIELDS = '''id, source, model, parent_session_id, title, api_call_count AS calls,
+ COALESCE(input_tokens,0)+COALESCE(output_tokens,0)+COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0) AS tokens,
+ COALESCE(last_activity_at,started_at) AS updated_at,
+ (turn_started_at IS NOT NULL AND ended_at IS NULL AND last_activity_at > ?) AS running'''
+
+
+def connect(path):
+    conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def chunks(values):
+    values = list(values)
+    for i in range(0, len(values), 500):
+        yield values[i:i+500]
+
+
+def selected(conn, sql, values, prefix=()):
+    result = []
+    for part in chunks(values):
+        result.extend(conn.execute(sql.format(','.join('?' for _ in part)), (*prefix, *part)).fetchall())
+    return result
+
+
+@router.get('/activity')
+def activity():
+    now = time.time()
+    root = Path(get_default_hermes_root())
+    profiles = {'default': root/'state.db'}
+    profiles.update({p.name: p/'state.db' for p in sorted((root/'profiles').glob('*')) if p.is_dir()})
+    conversations, errors, profile_rows = [], [], {}
+    for profile, path in profiles.items():
+        if not path.exists():
+            continue
+        try:
+            with closing(connect(path)) as conn:
+                rows = conn.execute(f'''SELECT {FIELDS} FROM sessions
+                    WHERE COALESCE(last_activity_at,started_at) > ?
+                    AND source NOT IN ('cron','subagent','oneshot','tool')
+                    AND COALESCE(hidden,0)=0 AND COALESCE(archived,0)=0
+                    AND (api_call_count>0 OR (turn_started_at IS NOT NULL AND ended_at IS NULL AND last_activity_at > ?))''', (now-300, now-86400, now-300)).fetchall()
+                rows = [dict(r, profile=profile, delegations=[]) for r in rows]
+                by_id = {r['id']: r for r in rows}
+                subs = []
+                for part in chunks(by_id):
+                    subs.extend(conn.execute(f'''SELECT {FIELDS} FROM sessions WHERE parent_session_id IN ({','.join('?' for _ in part)})
+                        AND source='subagent' AND (COALESCE(last_activity_at,started_at)>? OR (turn_started_at IS NOT NULL AND ended_at IS NULL AND last_activity_at>?))''', (now-300, *part, now-86400, now-300)))
+                for sub in subs:
+                    d = dict(sub)
+                    parent = d.pop('parent_session_id')
+                    d.update(kind='subagent', profile=profile, state='running' if d.pop('running') else 'done')
+                    if d['title'] and d['title'].startswith('Subagent: '):
+                        d['title'] = d['title'][10:]
+                    d.pop('source')
+                    by_id[parent]['delegations'].append(d)
+                conversations.extend(rows)
+                profile_rows[profile] = path
+        except (sqlite3.Error, OSError):
+            errors.append(profile)
+
+    parents = {}
+    for row in conversations:
+        parents.setdefault(row['id'], []).append(row)
+    boards = [('default', root/'kanban.db')]
+    boards += [(p.name, p/'kanban.db') for p in sorted((root/'kanban/boards').glob('*')) if p.is_dir() and not p.name.startswith('_')]
+    cards = []
+    for name, path in boards:
+        if not path.exists():
+            continue
+        try:
+            with closing(connect(path)) as conn:
+                tasks = selected(conn, '''SELECT * FROM tasks WHERE session_id IN ({}) AND status != 'archived' ''', parents)
+                tasks = [dict(t) for t in tasks if t['status'] != 'done' or t['completed_at'] is None or t['completed_at'] >= now-86400]
+                ids = [t['id'] for t in tasks]
+                runs = selected(conn, 'SELECT * FROM task_runs WHERE task_id IN ({}) ORDER BY id DESC', ids)
+                events = selected(conn, "SELECT * FROM task_events WHERE task_id IN ({}) AND kind='owner_admitted' ORDER BY id DESC", ids)
+                latest_runs, latest_events = {}, {}
+                for run in runs:
+                    latest_runs.setdefault(run['task_id'], run)
+                for event in events:
+                    latest_events.setdefault(event['task_id'], event)
+                board_cards = []
+                for task in tasks:
+                    run = latest_runs.get(task['id'])
+                    event = latest_events.get(task['id'])
+                    try:
+                        worker = json.loads(event['payload'] or '{}').get('session_id') if event else None
+                    except (ValueError, AttributeError, TypeError):
+                        worker = None
+                    profile = (run['profile'] if run else None) or task['assignee']
+                    d = dict(kind='card', card=task['id'], title=task['title'], state='waiting' if task['status']=='blocked' and task['block_kind']=='needs_input' else task['status'], profile=profile, id=None, model=None, calls=None, tokens=None, updated_at=max([v for v in (task['created_at'],task['started_at'],task['completed_at'],run['last_heartbeat_at'] if run else None) if v is not None], default=0))
+                    board_cards.append((task['session_id'], worker, d))
+                cards.extend(board_cards)
+        except (sqlite3.Error, OSError, KeyError, IndexError):
+            errors.append(name)
+
+    for profile, path in profile_rows.items():
+        ids = {worker for _, worker, d in cards if d['profile']==profile and worker}
+        try:
+            with closing(connect(path)) as conn:
+                workers = selected(conn, f'SELECT {FIELDS} FROM sessions WHERE id IN ({{}})', ids, (now-300,))
+                lookup = {r['id']: r for r in workers}
+                for _, worker, d in cards:
+                    if d['profile'] == profile and worker in lookup:
+                        r = lookup[worker]
+                        d.update(id=worker, model=r['model'], calls=r['calls'], tokens=r['tokens'], updated_at=max(d['updated_at'], r['updated_at'] or 0))
+        except (sqlite3.Error, OSError):
+            if profile not in errors:
+                errors.append(profile)
+    for parent, _, card in cards:
+        for row in parents[parent]:
+            row['delegations'].append(card.copy())
+    for row in conversations:
+        row['running'] = bool(row['running'])
+        row.pop('parent_session_id'); row['delegations'].sort(key=lambda d: (0 if d['state']=='waiting' else 1 if d['state']=='running' else 2, -d['updated_at']))
+    conversations.sort(key=lambda r: r['updated_at'], reverse=True)
+    return {'now': now, 'conversations': conversations, 'errors': errors}

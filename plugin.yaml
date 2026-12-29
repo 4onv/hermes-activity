@@ -1,0 +1,6 @@
+name: hermes-activity
+label: Activité
+version: 0.1.0
+requires_hermes: '>=1.0.4'
+platforms: [linux, macos]
+description: Conversations récentes et délégations par état.

@@ -1,0 +1,86 @@
+import importlib.util
+import sqlite3
+import sys
+import time
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+NOW = int(time.time())
+
+
+def db(path, schema):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.executescript(schema)
+    return conn
+
+
+SESSIONS = '''CREATE TABLE sessions (id TEXT, source TEXT, model TEXT, parent_session_id TEXT, started_at REAL, ended_at REAL, title TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, api_call_count INTEGER, last_activity_at REAL, turn_started_at REAL, archived INTEGER, hidden INTEGER);
+CREATE INDEX idx_sessions_effective_activity ON sessions(COALESCE(last_activity_at, started_at));
+CREATE INDEX idx_sessions_parent ON sessions(parent_session_id);'''
+BOARDS = '''CREATE TABLE tasks (id TEXT, title TEXT, assignee TEXT, status TEXT, created_at REAL, started_at REAL, completed_at REAL, session_id TEXT, block_kind TEXT);
+CREATE TABLE task_runs (id INTEGER, task_id TEXT, profile TEXT, status TEXT, last_heartbeat_at REAL, started_at REAL);
+CREATE TABLE task_events (id INTEGER, task_id TEXT, kind TEXT, payload TEXT, created_at REAL);'''
+
+
+def session(conn, ident, **kw):
+    row = dict(id=ident, source='cli', model='anthropic/claude-test', parent_session_id=None, started_at=NOW-100, ended_at=None, title=ident, input_tokens=1, output_tokens=2, cache_read_tokens=3, cache_write_tokens=4, api_call_count=1, last_activity_at=NOW-100, turn_started_at=None, archived=0, hidden=0)
+    row.update(kw)
+    conn.execute('INSERT INTO sessions VALUES (' + ','.join('?' for _ in row) + ')', list(row.values()))
+
+
+def load(monkeypatch, root):
+    monkeypatch.setitem(sys.modules, 'hermes_constants', types.SimpleNamespace(get_default_hermes_root=lambda: root))
+    spec = importlib.util.spec_from_file_location('activity_api', ROOT / 'dashboard/plugin_api.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_merged_conversations_delegations_and_errors(tmp_path, monkeypatch):
+    a = db(tmp_path/'state.db', SESSIONS)
+    session(a, 'parent', turn_started_at=NOW-150)
+    session(a, 'stale', turn_started_at=NOW-1000, last_activity_at=NOW-500)
+    session(a, 'sub', source='subagent', parent_session_id='parent', title='Subagent: recherche')
+    for i, extra in enumerate([{'source':'cron'}, {'source':'oneshot'}, {'source':'tool'}, {'hidden':1}, {'archived':1}, {'api_call_count':0}]):
+        session(a, f'excluded{i}', **extra)
+    a.commit(); a.close()
+    b = db(tmp_path/'profiles/builder/state.db', SESSIONS)
+    session(b, 'worker', source='kanban', last_activity_at=NOW-10)
+    b.commit(); b.close()
+    corrupt = tmp_path/'profiles/broken/state.db'; corrupt.parent.mkdir(parents=True); corrupt.write_text('broken')
+    board = db(tmp_path/'kanban.db', BOARDS)
+    board.executemany('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)', [
+        ('card','Carte','builder','running',NOW-300,NOW-200,None,'parent',None),
+        ('wait','Question','builder','blocked',NOW-100,None,None,'parent','needs_input'),
+        ('old','Vieille','builder','done',NOW-100000,None,NOW-90000,'parent',None)])
+    board.execute('INSERT INTO task_runs VALUES (?,?,?,?,?,?)', (1,'card','builder','running',NOW-20,NOW-200))
+    board.execute('INSERT INTO task_events VALUES (?,?,?,?,?)', (1,'card','owner_admitted','{"session_id":"worker"}',NOW-100))
+    board.commit(); board.close()
+    result = load(monkeypatch, tmp_path).activity()
+    assert [r['id'] for r in result['conversations']] == ['worker','parent','stale']
+    parent, stale = result['conversations'][1:]
+    assert parent['running'] and parent['tokens'] == 10 and not stale['running']
+    assert result['errors'] == ['broken']
+    assert [d.get('card', d.get('id')) for d in parent['delegations']] == ['wait','card','sub']
+    card = parent['delegations'][1]
+    assert (card['id'], card['profile'], card['tokens']) == ('worker','builder',10)
+    assert parent['delegations'][2]['title'] == 'recherche'
+
+
+def test_extra_board_failure_and_missing_worker(tmp_path, monkeypatch):
+    conn = db(tmp_path/'state.db', SESSIONS)
+    session(conn, 'parent', api_call_count=0, turn_started_at=NOW-30)
+    conn.commit(); conn.close()
+    board = db(tmp_path/'kanban/boards/extra/kanban.db', BOARDS)
+    board.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)', ('x','Sans session','builder','ready',NOW,None,None,'parent',None))
+    board.execute('INSERT INTO task_events VALUES (?,?,?,?,?)', (1,'x','owner_admitted','{"session_id":"missing"}',NOW))
+    board.commit(); board.close()
+    bad = tmp_path/'kanban/boards/bad/kanban.db'; bad.parent.mkdir(parents=True); bad.write_text('broken')
+    ignored = tmp_path/'kanban/boards/_hidden/kanban.db'; ignored.parent.mkdir(parents=True); ignored.write_text('broken')
+    result = load(monkeypatch, tmp_path).activity()
+    assert result['errors'] == ['bad']
+    assert result['conversations'][0]['running']
+    card = result['conversations'][0]['delegations'][0]
+    assert card['id'] is None and card['model'] is None and card['calls'] is None and card['tokens'] is None
