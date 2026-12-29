@@ -111,7 +111,7 @@ function Entry({row, now, focused, delegation=false}) {
   const title = row.title || 'Discussion sans titre'
   const second = `${delegation && !isCard ? 'sous-agent' : row.profile || 'default'} · ${text || row.state} · ${age(row.updated_at,now)}`
   const metric = (name,label,value) => jsxs('span',{className:'metric',children:[jsx(Tip,{label,children:jsx('span',{'aria-label':label,role:'img',children:jsx(Codicon,{name})})}),value]})
-  const content = [jsx(SidebarRowLead,{children:jsx('span',{className:dot(row.state),'aria-hidden':true})}),jsxs('span',{className:'lines',children:[jsx('span',{className:'portal-session-title',title,children:title}),jsx('span',{className:'meta',children:second}),(!delegation || row.model) && jsxs('span',{className:'meta metrics',children:[metric('chip','Modèle',row.model ? model(row.model) : 'non mesuré'),' · ',metric('comment-discussion','Tours (appels au modèle)',row.calls == null ? 'non mesuré' : num.format(row.calls)),' · ',row.tokens == null || (row.calls > 0 && !row.tokens) ? 'tokens non mesurés' : `${num.format(row.tokens)} tokens`]})]})]
+  const content = [jsx(SidebarRowLead,{children:jsx('span',{className:dot(row.state),'aria-hidden':true})}),jsxs('span',{className:'lines',children:[jsx('span',{className:'portal-session-title',title,children:title}),jsx('span',{className:'meta',children:second}),(!delegation || row.model) && jsxs('span',{className:'meta metrics',children:[metric('chip','Modèle',row.model ? model(row.model) : 'non mesuré'),' · ',metric('comment-discussion','Tours (appels au modèle)',row.calls == null ? 'non mesuré' : num.format(row.calls)),' · ',row.tokens == null || (row.calls > 0 && !row.tokens) ? 'tokens non mesurés' : `${num.format(row.tokens)}\u00a0tokens`]})]})]
   const ds = row.delegations || []
   return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? jsxs(RowButton,{className:'portal-session-row','aria-current':focused === row.id ? 'page' : undefined,onClick:()=>open(row),children:content}) : jsxs('div',{className:'portal-session-row',children:content})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${ds.length} délégation${ds.length === 1 ? '' : 's'} · ${summary(ds)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
 }
@@ -151,6 +151,7 @@ const css = `
 .hermes-activity .lines {display:flex;flex:1;min-width:0;flex-direction:column}
 .hermes-activity .portal-session-title,.hermes-activity .meta {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hermes-activity .meta,.hermes-activity .message,.hermes-activity .more {color:var(--portal-sidebar-meta, var(--ui-text-tertiary));font-size:var(--portal-type-meta-size, 12px)}
+.hermes-activity .meta.metrics {white-space:normal}
 .hermes-activity .metric {display:inline-flex;align-items:center;gap:3px}
 .hermes-activity .metric svg {width:12px;height:12px}
 .hermes-activity .activity-blocked {background:var(--ui-red, var(--ui-accent))}
