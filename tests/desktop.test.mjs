@@ -3,11 +3,25 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+globalThis.activityHost = {state:{profile:'profile',focusedStoredSessionId:'focused'}}
 const source = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
 const stub = x => `data:text/javascript,${encodeURIComponent(x)}`
-const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host={state:{profile:"profile"}}, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>(globalThis.activityKey=o.queryKey,globalThis.activityQuery) || {isLoading:true}, useValue=x=>x==="profile"?globalThis.activityProfile:null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
+const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host=globalThis.activityHost, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>o.queryKey[0]==="hermes-activity"?(globalThis.activityKey=o.queryKey,globalThis.activityQuery||{isLoading:true}):(globalThis.activitySide?.[o.queryKey[0]]||{}), useValue=x=>x==="profile"?globalThis.activityProfile:globalThis.activityFocused||null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
 const { default: plugin, activityHelpers: h } = await import(stub(code))
 globalThis.bundles = h.bundles
+// Every node of a rendered tree, with the plugin's own rows expanded.
+const nodes = n => Array.isArray(n) ? n.flatMap(nodes) : !n || typeof n !== 'object' ? [] : n.type?.name === 'Entry' ? nodes(n.type(n.props)) : [n, ...nodes(n.props?.children)]
+const text = n => Array.isArray(n) ? n.map(text).join('') : n && typeof n === 'object' ? text(n.type?.name === 'Entry' ? n.type(n.props) : n.props?.children) : typeof n === 'string' ? n : ''
+const byClass = (tree,name) => nodes(tree).filter(n => n.props?.className?.split(' ').includes(name))
+const item = (tree,label) => nodes(tree).find(n => n.props?.onSelect && text(n) === label)
+function mount(view={}) {
+  const values = new Map([['view',view]])
+  let pane
+  globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild(){}}}
+  const ctx = {i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose(){}, storage:{get:(k,d)=>values.has(k)?values.get(k):d, set:(k,v)=>values.set(k,v)}}
+  plugin.register(ctx)
+  return {values, render:()=>pane.render().type({ctx})}
+}
 
 test('registers a fixed-header bottom pane and persists the view', () => {
   const styles = [], values = new Map()
@@ -34,11 +48,11 @@ test('registers a fixed-header bottom pane and persists the view', () => {
   grouping.props.children[1].props.children[1].props.onSelect({preventDefault(){prevented=true}})
   assert.equal(prevented, true)
   assert.equal(values.get('view').grouping, 'project')
-  const scope = menu.props.children[1].props.children[7]
+  const scope = item(menu,'Include all profiles')
   scope.props.onSelect({preventDefault(){}})
   assert.equal(values.get('view').allProfiles,true)
   const restored = pane.render().type({ctx})
-  assert.equal(restored.props.children[0].props.children[1].props.children[1].props.children[7].props.checked,true)
+  assert.equal(item(restored,'Include all profiles').props.checked,true)
   dispose()
 })
 
@@ -60,7 +74,7 @@ test('a 404 names the profile and offers to include all profiles', () => {
   const ctx = {i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose(){}, storage:{get:(k,d)=>values.has(k)?values.get(k):d, set:(k,v)=>values.set(k,v)}}
   globalThis.activityProfile = 'builder'
   globalThis.activityQuery = {data:{missing:true},refetch(){}}
-  const message = () => pane.render().type({ctx}).props.children[1].props.children[1].props.children
+  const message = () => pane.render().type({ctx}).props.children[2].props.children[1].props.children
   try {
     plugin.register(ctx)
     for (const [locale,text,label] of [['en',/not enabled in the builder profile/,'Include all profiles'],['fr',/pas activé dans le profil builder/,'Inclure tous les profils']]) {
@@ -77,7 +91,7 @@ test('a 404 names the profile and offers to include all profiles', () => {
     assert.deepEqual(globalThis.activityKey, ['hermes-activity','all'])
     assert.equal(message()[1].props.children, 'Retry')
     globalThis.activityQuery = {data:{conversations:[],errors:[],failed:[],now:3}}
-    pane.render().type({ctx}).props.children[1].props.children[4].props.children[1].props.onClick()
+    pane.render().type({ctx}).props.children[2].props.children[4].props.children[1].props.onClick()
     assert.deepEqual([values.get('view').status,values.get('view').allProfiles], [[],true])
   } finally { delete globalThis.activityT; delete globalThis.activityQuery; delete globalThis.activityProfile }
 })
@@ -92,8 +106,8 @@ test('header omits the summary while group count and host background remain', ()
     const tree = pane.render().type({ctx})
     const brand = tree.props.children[0].props.children[0]
     assert.equal(brand.props.children.props.children, 'Activity')
-    const group = tree.props.children[1].props.children.at(-1)[0]
-    const heading = group.props.children[0].props.children
+    const group = tree.props.children[2].props.children.at(-1)[0]
+    const heading = group.props.children[0].props.children[0]
     assert.equal(heading.props.children[0].props.children, 'Working')
     assert.equal(heading.props.children[2].props.children, '2')
     assert.match(tree.props.className, /\bportal-sidebar\b/)
@@ -179,4 +193,68 @@ test('locale bundles format numbers and durations and saved scope is explicit', 
   }
   assert.equal(h.viewValue({allProfiles:true}).allProfiles,true)
   assert.equal(h.viewValue({allProfiles:'true'}).allProfiles,false)
+})
+
+const shop = {id:'s',name:'Shop',primary_path:'/w/shop'}
+const rows = [{id:'one',profile:'writing',project:'s',title:'One',model:'m',calls:1,tokens:5,state:'running',updated_at:2,delegations:[{id:'sub',kind:'subagent',title:'Sub',model:'m',calls:1,tokens:5,state:'done',updated_at:1}]},{id:'two',profile:'default',project:null,title:'Two',state:'done',updated_at:1}]
+const loaded = {data:{conversations:rows,projects:[shop],errors:[],failed:[],now:3}}
+
+test('a chat is created in the target profile, and in the project only when that profile has it', async () => {
+  const calls = []
+  Object.assign(globalThis.activityHost, {
+    newChat:async p => calls.push(['newChat',p]), openSession:async (id,o) => calls.push(['open',id,o.profile]),
+    request:async (method,params) => { calls.push([method,params]); return method === 'projects.list' ? {projects:[shop,{id:'old',name:'Old',archived:true}]} : {stored_session_id:'new'} }
+  })
+  assert.equal(await h.createChat({project:'',profile:'writing'}), null)
+  assert.deepEqual(calls.splice(0), [['newChat','writing']])
+  assert.equal(await h.createChat({project:'s',profile:'writing'},'Shop'), 'new')
+  assert.deepEqual(calls.splice(0), [['projects.list',{profile:'writing'}],['session.create',{profile:'writing',project_id:'s',cwd:'/w/shop',cwd_explicit:true}],['open','new','writing']])
+  for (const project of ['absent','old']) await assert.rejects(h.createChat({project,profile:'writing'},'Old'), /Old is not available in the writing profile/)
+  assert.ok(calls.every(c => c[0] === 'projects.list'))
+})
+
+test('the new chat line follows the open chat and groups other than status get a +', async () => {
+  const calls = [], line = tree => text(byClass(tree,'portal-new-session-main')), plus = tree => byClass(tree,'portal-section-action')
+  Object.assign(globalThis.activityHost, {newChat:async p => calls.push(p), request:async()=>{throw new Error('offline')}, notifyError:(e,m)=>calls.push([e.message,m])})
+  globalThis.activityQuery = loaded
+  try {
+    globalThis.activityProfile = 'writing'; globalThis.activityFocused = 'one'
+    const byStatus = mount().render()
+    assert.equal(line(byStatus), 'New chatShop · writing')
+    assert.equal(plus(byStatus).length, 0)
+    assert.deepEqual(plus(mount({grouping:'project'}).render()).map(b=>b.props['aria-label']), ['New chat in Shop · writing','New chat in No project · default'])
+    assert.deepEqual(plus(mount({grouping:'profile'}).render()).map(b=>b.props['aria-label']), ['New chat in Shop · writing','New chat in Shop · default'])
+    await byClass(byStatus,'portal-new-session-main')[0].props.onClick()
+    assert.deepEqual(calls.splice(0), [['offline','Could not create the chat.']])
+    globalThis.activityFocused = 'older'
+    globalThis.activitySide = {'hermes-activity-chat':{isLoading:true}}
+    assert.equal(line(mount().render()), 'New chat')
+    globalThis.activitySide = {'hermes-activity-chat':{data:{project:{id:'z',name:'Zoo'}}}}
+    assert.equal(line(mount().render()), 'New chatZoo · writing')
+    globalThis.activityProfile = 'default'; globalThis.activityFocused = null
+    const none = mount().render()
+    assert.equal(line(none), 'New chatNo project · default')
+    await byClass(none,'portal-new-session-main')[0].props.onClick()
+    assert.deepEqual(calls, ['default'])
+  } finally { delete globalThis.activityQuery; delete globalThis.activityProfile; delete globalThis.activityFocused; delete globalThis.activitySide }
+})
+
+test('each detail line hides on its own, everywhere, and reset brings both back', () => {
+  globalThis.activityQuery = loaded
+  try {
+    for (const status of [true,false]) for (const model of [true,false]) {
+      const pane = mount({show:{status,model},open:{'status:done':true}}), tree = pane.render(), all = nodes(tree)
+      const metas = all.filter(n => n.props?.className === 'meta' && / · (Just now|\d)/.test(text(n)))
+      assert.equal(metas.length, status ? 2 : 0)
+      assert.equal(byClass(tree,'metrics').length, model ? 2 : 0)
+      assert.deepEqual(byClass(tree,'activity-state').map(n=>n.props['aria-label']), status ? [] : ['Working','Finished'])
+      const reset = item(tree,'Reset')
+      assert.equal(!!reset, !(status && model))
+      reset?.props.onSelect()
+      assert.deepEqual(pane.values.get('view').show, {status:true,model:true})
+    }
+    const pane = mount()
+    item(pane.render(),'Model and tokens').props.onSelect({preventDefault(){}})
+    assert.deepEqual(pane.values.get('view').show, {status:true,model:false})
+  } finally { delete globalThis.activityQuery }
 })
