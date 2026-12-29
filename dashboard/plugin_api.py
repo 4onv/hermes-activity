@@ -59,7 +59,7 @@ def activity():
             continue
         try:
             with closing(connect(path)) as conn:
-                rows = conn.execute(f'''SELECT {FIELDS} FROM sessions
+                rows = conn.execute(f'''SELECT {FIELDS}, started_at AS created_at, cwd, project_id FROM sessions
                     WHERE COALESCE(last_activity_at,started_at) > ?
                     AND source NOT IN ('cron','subagent','oneshot','tool')
                     AND COALESCE(hidden,0)=0 AND COALESCE(archived,0)=0
@@ -90,11 +90,17 @@ def activity():
     boards = [('default', root/'kanban.db')]
     boards += [(p.name, p/'kanban.db') for p in sorted((root/'kanban/boards').glob('*')) if p.is_dir() and not p.name.startswith('_')]
     cards = []
+    workspace_projects = {}
     for name, path in boards:
         if not path.exists():
             continue
         try:
             with closing(connect(path)) as conn:
+                columns = {r['name'] for r in conn.execute('PRAGMA table_info(tasks)')}
+                if {'workspace_path', 'project_id'} <= columns:
+                    cwds = {r['cwd'] for r in conversations if r['cwd'] and not r['project_id']}
+                    for task in selected(conn, 'SELECT workspace_path, project_id FROM tasks WHERE workspace_path IN ({}) AND project_id IS NOT NULL', cwds):
+                        workspace_projects.setdefault(task['workspace_path'], task['project_id'])
                 tasks = selected(conn, '''SELECT * FROM tasks WHERE session_id IN ({}) AND status != 'archived' ''', parents)
                 tasks = [dict(t) for t in tasks if t['status'] != 'done' or t['completed_at'] is None or t['completed_at'] >= now-86400]
                 ids = [t['id'] for t in tasks]
@@ -139,7 +145,25 @@ def activity():
         card.pop('_base')
         for row in parents[parent]:
             row['delegations'].append(card.copy())
+    project_names, folders = {}, []
+    projects_path = root/'projects.db'
+    if projects_path.exists():
+        try:
+            with closing(connect(projects_path)) as conn:
+                project_names = {r['id']: r['name'] for r in conn.execute('SELECT id, name FROM projects')}
+                folders = [(r['project_id'], Path(r['path'])) for r in conn.execute("SELECT id AS project_id, primary_path AS path FROM projects WHERE COALESCE(archived,0)=0 AND primary_path IS NOT NULL UNION ALL SELECT f.project_id, f.path FROM project_folders f JOIN projects p ON p.id=f.project_id WHERE COALESCE(p.archived,0)=0 AND f.path IS NOT NULL")]
+        except (sqlite3.Error, OSError):
+            errors.append('projects')
+            project_names, folders = {}, []
     for row in conversations:
+        cwd, project = row.pop('cwd'), row.pop('project_id')
+        if not project and cwd:
+            project = workspace_projects.get(cwd)
+            if not project:
+                path = Path(cwd)
+                matches = [(len(folder.parts), ident) for ident, folder in folders if path == folder or folder in path.parents]
+                project = max(matches, default=(0, None))[1]
+        row['project'] = project
         row['running'] = bool(row['running'])
         row.pop('parent_session_id'); row['delegations'].sort(key=lambda d: (0 if d['state']=='waiting' else 1 if d['state']=='running' else 2, -d['updated_at']))
     conversations.sort(key=lambda r: r['updated_at'], reverse=True)
@@ -150,4 +174,5 @@ def activity():
             kept.append(row)
         if not row['running']:
             others += 1
-    return {'now': now, 'conversations': kept, 'errors': errors, 'truncated': others > 100}
+    projects = [{'id': ident, 'name': project_names.get(ident, ident)} for ident in sorted({r['project'] for r in kept if r['project']})]
+    return {'now': now, 'conversations': kept, 'projects': projects, 'errors': errors, 'truncated': others > 100}

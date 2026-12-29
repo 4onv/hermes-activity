@@ -5,33 +5,56 @@ import { join } from 'node:path'
 
 const source = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
 const stub = x => `data:text/javascript,${encodeURIComponent(x)}`
-const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host={}, useQuery=()=>({isLoading:true}), StatusDot=()=>{}, RowButton=()=>{}, DisclosureCaret=()=>{}, Skeleton=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
+const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host={state:{}}, useQuery=()=>({isLoading:true}), useValue=()=>null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
 const { default: plugin, activityHelpers: h } = await import(stub(code))
 
-test('registers a retrievable bottom pane with host theme and preserves disclosure state', () => {
-  const properties = new Map(), styles = []
-  globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild:node=>styles.push(node)}, documentElement:{style:{removeProperty:k=>properties.delete(k)}}}
+test('registers a fixed-header bottom pane and persists the view', () => {
+  const styles = [], values = new Map()
+  globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild:node=>styles.push(node)}}
   let pane, dispose
-  const values = new Map([['open', false]])
   const ctx = {register:p=>pane=p, onDispose:f=>dispose=f, storage:{get:(k,d)=>values.has(k)?values.get(k):d, set:(k,v)=>values.set(k,v)}}
   plugin.register(ctx)
-  assert.equal(plugin.name, 'Activité')
-  assert.equal(pane.title, 'Activité')
   assert.equal(pane.id, 'pane-bottom')
   assert.deepEqual(pane.data.dock, {pane:'sessions',pos:'bottom'})
-  assert.equal(pane.data.dock.enforce, undefined)
-  assert.notEqual(pane.data.defaultCollapsed, true)
+  assert.equal(pane.data.headerVeto, true)
+  assert.equal(pane.data.height, '40vh')
+  assert.equal(pane.data.maxHeight, undefined)
   assert.equal(pane.data.collapsible, true)
-  assert.match(styles[0].textContent, /--portal-sidebar-panel-background/)
-  assert.match(styles[0].textContent, /--ui-text-primary/)
-  assert.doesNotMatch(styles[0].textContent, /prefers-reduced-motion/)
   const tree = pane.render().type({ctx})
-  const header = tree.props.children.props.children[0]
-  assert.equal(header.props['aria-expanded'], true)
-  header.props.onClick()
-  assert.equal(values.get('open-bottom'), false)
-  assert.equal(pane.render().type({ctx}).props.children.props.children[0].props['aria-expanded'], false)
+  assert.equal(tree.props.className, 'portal-sidebar hermes-activity')
+  const menu = tree.props.children[0].props.children[1]
+  const trigger = menu.props.children[0].props.children
+  let dispatched
+  globalThis.MouseEvent = class { constructor(type, options) {this.type=type;Object.assign(this,options)} }
+  trigger.props.onClick({currentTarget:{getBoundingClientRect:()=>({left:12,bottom:34}),dispatchEvent:e=>{dispatched=e}}})
+  assert.deepEqual([dispatched.type,dispatched.bubbles,dispatched.clientX,dispatched.clientY], ['contextmenu',true,12,34])
+  const grouping = menu.props.children[1].props.children[0]
+  let prevented = false
+  grouping.props.children[1].props.children[1].props.onSelect({preventDefault(){prevented=true}})
+  assert.equal(prevented, true)
+  assert.equal(values.get('view').grouping, 'project')
   dispose()
+})
+
+test('activity request explicitly targets default profile', async () => {
+  let path
+  const data = await h.fetchActivity({rest:async p=>{path=p;return {conversations:[]}}})
+  assert.equal(path, '/activity?profile=default')
+  assert.deepEqual(data.conversations, [])
+})
+
+test('filters before absorption and groups and sorts the surviving rows', () => {
+  const rows = [
+    {id:'p',profile:'a',project:'x',state:'running',updated_at:3,created_at:1,tokens:4,delegations:[{id:'c',profile:'a'}]},
+    {id:'c',profile:'a',project:'y',state:'done',updated_at:2,created_at:4,tokens:9},
+    {id:'w',profile:'b',project:'y',state:'question',updated_at:1,created_at:2,tokens:1}
+  ]
+  const v = {...h.viewValue({}), grouping:'project', project:['y'], sort:'created'}
+  const groups = h.viewGroups(rows,v,[{id:'y',name:'Y'}])
+  assert.equal(groups[0].label,'Y')
+  assert.deepEqual(groups[0].rows.map(r=>r.id),['w','c'])
+  assert.deepEqual(h.sortRows(rows,'tokens').map(r=>r.id),['c','p','w'])
+  assert.equal(h.viewValue({sort:'created'}).grouping,'status')
 })
 
 test('host tree adopts the new identity once, without overriding later moves', {skip: !process.env.HERMES_DESKTOP_SRC}, async () => {

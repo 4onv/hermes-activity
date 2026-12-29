@@ -1,5 +1,5 @@
-import { host, useQuery, StatusDot, RowButton, DisclosureCaret, Skeleton } from '@hermes/plugin-sdk'
-import { useState, useEffect, useRef } from 'react'
+import { host, useQuery, useValue, RowButton, SidebarRowLead, Codicon, Tip, Skeleton, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuCheckboxItem } from '@hermes/plugin-sdk'
+import { useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const num = new Intl.NumberFormat('fr-FR', { notation:'compact', maximumFractionDigits:1 })
@@ -35,7 +35,7 @@ function group(rows) {
 }
 const model = value => value ? value.split('/').pop().replace(/^claude-/, '').replace(/\[[^\]]*\]$/, '') : 'modèle inconnu'
 const usage = r => `${r.calls == null ? 'tours non mesurés' : `${num.format(r.calls)} ${r.calls === 1 ? 'tour' : 'tours'}`} · ${r.tokens == null || (r.calls > 0 && !r.tokens) ? 'tokens non mesurés' : `${num.format(r.tokens)} tokens`}`
-export const activityHelpers = { state, group, model, usage }
+
 
 const labels = {question:'te pose une question',approval:'attend ton approbation',running:'au travail',done:'terminé',waiting:'à toi',blocked:'bloquée',review:'en relecture',ready:'à faire',todo:'à faire',scheduled:'mise de côté',triage:'à trier'}
 const cardLabels = {...labels, done:'terminée'}
@@ -54,7 +54,8 @@ const timeout = promise => new Promise((resolve,reject) => {
   Promise.resolve(promise).then(v => { clearTimeout(timer); resolve(v) }, e => { clearTimeout(timer); reject(e) })
 })
 async function fetchActivity(ctx) {
-  const data = await ctx.rest('/activity')
+  // The API is enabled only on the default profile, not the focused chat's profile.
+  const data = await ctx.rest('/activity?profile=default')
   const profiles = [...new Set(data.conversations.filter(r=>r.running && r.source !== 'kanban').map(r=>r.profile))]
   const active = {}, failed = [], approvals = {}
   await Promise.all(profiles.map(async profile => {
@@ -72,78 +73,94 @@ async function fetchActivity(ctx) {
   return {...data, failed, conversations:data.conversations.map(r=>({...r,state:state(r,active,approvals)}))}
 }
 function open(row) { Promise.resolve().then(()=>host.openSession(row.id,{profile:row.profile})).catch(e=>host.notifyError(e,'Impossible d’ouvrir cette conversation.')) }
-function Entry({row, now, delegation=false}) {
+const defaults = {grouping:'status', sort:'updated', status:[], project:[], profile:[], open:{}}
+function viewValue(value) {
+  const v = value && typeof value === 'object' ? value : {}
+  return {grouping:['status','project','profile'].includes(v.grouping) ? v.grouping : 'status', sort:['updated','created','tokens'].includes(v.sort) ? v.sort : 'updated', status:Array.isArray(v.status) ? v.status : [], project:Array.isArray(v.project) ? v.project : [], profile:Array.isArray(v.profile) ? v.profile : [], open:v.open && typeof v.open === 'object' ? v.open : {}}
+}
+const bucket = r => waiting(r.state) ? 'waiting' : r.state === 'running' ? 'running' : 'done'
+function filterRows(rows, view) {
+  return rows.filter(r => (!view.status.length || view.status.includes(bucket(r))) && (!view.project.length || view.project.includes(r.project || '')) && (!view.profile.length || view.profile.includes(r.profile)))
+}
+function sortRows(rows, sort) {
+  const field = {created:'created_at', tokens:'tokens', updated:'updated_at'}[sort] || 'updated_at'
+  return [...rows].sort((a,b) => (b[field] ?? -1) - (a[field] ?? -1) || (b.updated_at || 0) - (a.updated_at || 0))
+}
+function viewGroups(rows, view, projects=[]) {
+  const absorbed = group(filterRows(rows,view))
+  const top = [...absorbed.waiting,...absorbed.running,...absorbed.done]
+  if (view.grouping === 'status') return [['waiting','T’attend'],['running','Au travail'],['done','Terminé récemment']].map(([id,label])=>({id:`status:${id}`,label,rows:sortRows(top.filter(r=>bucket(r)===id),view.sort)})).filter(g=>g.rows.length)
+  const names = Object.fromEntries(projects.map(p=>[p.id,p.name]))
+  const groups = new Map()
+  for (const r of top) {
+    const value = view.grouping === 'project' ? (r.project || '') : r.profile
+    if (!groups.has(value)) groups.set(value,[])
+    groups.get(value).push(r)
+  }
+  return [...groups].map(([value,items])=>({id:`${view.grouping}:${value}`,label:view.grouping === 'project' ? (value ? names[value] || value : 'Sans projet') : value,rows:sortRows(items,view.sort).sort((a,b)=>['waiting','running','done'].indexOf(bucket(a))-['waiting','running','done'].indexOf(bucket(b)))})).sort((a,b)=> {
+    const rank = g => Math.min(...g.rows.map(r=>['waiting','running','done'].indexOf(bucket(r))))
+    return rank(a)-rank(b) || Math.max(...b.rows.map(r=>r.updated_at || 0))-Math.max(...a.rows.map(r=>r.updated_at || 0))
+  })
+}
+export const activityHelpers = { state, group, model, usage, filterRows, sortRows, viewGroups, viewValue, fetchActivity }
+const dot = s => waiting(s) || s === 'waiting' ? 'size-1.5 rounded-full bg-ds-warning' : s === 'running' ? 'size-1.5 rounded-full bg-(--ui-accent)' : s === 'blocked' ? 'size-1.5 rounded-full activity-blocked' : 'size-1 rounded-full bg-(--ui-text-quaternary)'
+function Entry({row, now, focused, delegation=false}) {
   const [expanded, setExpanded] = useState(false)
   const isCard = delegation && row.kind === 'card'
   const text = delegation ? (isCard ? cardLabels[row.state] : labels[row.state]) : labels[row.state]
   const title = row.title || 'Discussion sans titre'
   const second = `${delegation && !isCard ? 'sous-agent' : row.profile || 'default'} · ${text || row.state} · ${age(row.updated_at,now)}`
-  const content = jsxs('span',{className:'row-inner',children:[jsx(StatusDot,{tone:tone(row.state)}),jsxs('span',{className:'lines',children:[jsx('span',{className:'title',title,children:title}),jsx('span',{className:'meta',children:second}),(!delegation || row.model) && jsx('span',{className:'meta',children:`${model(row.model)} · ${usage(row)}`})]})]})
+  const metric = (name,label,value) => jsxs('span',{className:'metric',children:[jsx(Tip,{label,children:jsx('span',{'aria-label':label,role:'img',children:jsx(Codicon,{name})})}),value]})
+  const content = [jsx(SidebarRowLead,{children:jsx('span',{className:dot(row.state),'aria-hidden':true})}),jsxs('span',{className:'lines',children:[jsx('span',{className:'portal-session-title',title,children:title}),jsx('span',{className:'meta',children:second}),(!delegation || row.model) && jsxs('span',{className:'meta metrics',children:[metric('chip','Modèle',row.model ? model(row.model) : 'non mesuré'),' · ',metric('comment-discussion','Tours (appels au modèle)',row.calls == null ? 'non mesuré' : num.format(row.calls)),' · ',row.tokens == null || (row.calls > 0 && !row.tokens) ? 'tokens non mesurés' : `${num.format(row.tokens)} tokens`]})]})]
   const ds = row.delegations || []
-  const count = `${ds.length} délégation${ds.length === 1 ? '' : 's'}`
-  const info = summary(ds)
-  return jsxs('div',{children:[row.id ? jsx(RowButton,{className:'row',onClick:()=>open(row),children:content}) : jsx('div',{className:'row',children:content}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'disclosure',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(DisclosureCaret,{open:expanded}),`${count}${info === 'rien en cours' ? '' : ` · ${info}`}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
+  return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? jsxs(RowButton,{className:'portal-session-row','aria-current':focused === row.id ? 'page' : undefined,onClick:()=>open(row),children:content}) : jsxs('div',{className:'portal-session-row',children:content})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${ds.length} délégation${ds.length === 1 ? '' : 's'} · ${summary(ds)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
 }
 function Pane({ctx}) {
-  const [openPane,setOpen] = useState(()=>ctx.storage.get('open-bottom',true))
-  const [done,setDone] = useState(false)
-  const [limit,setLimit] = useState(50)
-  const content = useRef(null)
+  const [view,setView] = useState(()=>viewValue(ctx.storage.get('view',defaults)))
+  const [limits,setLimits] = useState({})
+  const focused = useValue(host.state.focusedStoredSessionId)
   const query = useQuery({queryKey:['hermes-activity'], queryFn:()=>fetchActivity(ctx), refetchInterval:5000})
-  const data = query.data
-  useEffect(()=>{
-    const el = content.current
-    if (!el) return
-    const measure = () => {
-      const height = el.scrollHeight
-      document.documentElement.style.setProperty('--hermes-activity-max', `${height}px`)
-      document.documentElement.style.setProperty('--hermes-activity-height', `min(${height}px, 45vh)`)
-    }
-    const observer = new ResizeObserver(measure); observer.observe(el); measure()
-    return ()=>observer.disconnect()
-  },[openPane,data,done,limit,query.isError,query.isLoading])
-  const groups = group(data?.conversations || [])
-  const draw = rows => rows.map(r=>jsx(Entry,{row:r,now:data.now},key(r)))
+  const data = query.data, rows = data?.conversations || []
+  const groups = viewGroups(rows,view,data?.projects || [])
+  const save = next => {setView(next);ctx.storage.set('view',next)}
+  const change = (field,value) => save({...view,[field]:value})
+  const customized = view.grouping !== 'status' || view.sort !== 'updated' || view.status.length || view.project.length || view.profile.length
+  const hasFilters = view.status.length || view.project.length || view.profile.length
+  const isOpen = id => view.open[id] ?? id !== 'status:done'
+  const allClosed = groups.length > 0 && groups.every(g=>!isOpen(g.id))
+  const choose = (field,value,multi) => multi ? change(field,view[field].includes(value) ? view[field].filter(x=>x!==value) : [...view[field],value]) : change(field,value)
+  const submenu = (label,field,options,multi=false) => jsxs(ContextMenuSub,{children:[jsx(ContextMenuSubTrigger,{children:field === 'grouping' ? `${label} · ${options.find(x=>x[0]===view[field])?.[1]}` : label}),jsx(ContextMenuSubContent,{children:options.map(([id,text])=>jsx(ContextMenuCheckboxItem,{checked:multi ? view[field].includes(id) : view[field]===id,onSelect:e=>{e.preventDefault();choose(field,id,multi)},children:text},id))})]},field)
+  const projectOptions = (data?.projects || []).map(p=>[p.id,p.name]).concat([['','Sans projet']])
+  const profiles = [...new Set(rows.map(r=>r.profile))].sort().map(p=>[p,p])
+  const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:jsx('button',{type:'button',className:'portal-sidebar-search-toggle','aria-label':'Filtres','data-active':customized ? 'true' : undefined,onClick:e=>{const r=e.currentTarget.getBoundingClientRect();e.currentTarget.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:r.left,clientY:r.bottom}))},children:jsx(Codicon,{name:'list-filter'})})}),jsxs(ContextMenuContent,{children:[submenu('Regroupement','grouping',[['status','Statut'],['project','Projet'],['profile','Profil']]),submenu('Tri','sort',[['updated','Mis à jour'],['created','Créé'],['tokens','Tokens']]),jsx(ContextMenuSeparator,{}),jsx('div',{className:'px-2 py-1 text-xs text-(--ui-text-tertiary)',children:'Filtres'}),submenu('Statut','status',[['waiting','T’attend'],['running','Au travail'],['done','Terminé']],true),submenu('Projet','project',projectOptions,true),submenu('Profil','profile',profiles,true),jsx(ContextMenuSeparator,{}),jsx(ContextMenuItem,{onSelect:()=>change('open',{...view.open,...Object.fromEntries(groups.map(g=>[g.id,allClosed]))}),children:allClosed ? 'Tout déplier' : 'Tout replier'}),!!customized && jsx(ContextMenuItem,{onSelect:()=>save(viewValue(null)),children:'Réinitialiser'})]})]})
   const error404 = query.error?.status === 404 || query.error?.statusCode === 404 || /\b404\b/.test(query.error?.message || '')
-  return jsx('div',{className:'hermes-activity',children:jsxs('div',{ref:content,className:'content',children:[
-    jsxs('button',{type:'button',className:'header','aria-expanded':openPane,onClick:()=>{ctx.storage.set('open-bottom',!openPane);setOpen(!openPane)},children:[jsx(DisclosureCaret,{open:openPane}),jsx('strong',{children:'Activité'}),jsx('span',{className:'meta',children:data && summary([...groups.waiting,...groups.running])})]}),
-    openPane && jsxs('div',{className:'body',children:[
-      query.isLoading && !data && [0,1,2].map(i=>jsxs('div',{className:'placeholder',children:[jsx(Skeleton,{className:'skeleton title'}),jsx(Skeleton,{className:'skeleton meta'}),jsx(Skeleton,{className:'skeleton meta'})]},i)),
-      query.isError && jsxs('div',{className:'message',children:[data ? 'Mise à jour impossible' : error404 ? 'Activité n’est pas encore chargée sur ce serveur Hermes.' : 'Impossible de lire l’activité.', ' ',jsx('button',{type:'button',onClick:()=>query.refetch(),children:'Réessayer'})]}),
-      data && data.errors.length > 0 && jsx('div',{className:'message',children:`Lecture incomplète : ${data.errors.join(', ')}`}),
-      data && data.failed.length > 0 && jsx('div',{className:'message',children:`Impossible de savoir quelles conversations t’attendent (${data.failed.join(', ')}).`}),
-      data && !data.conversations.length && jsx('div',{className:'message',children:'Aucune conversation depuis 24 heures.'}),
-      groups.waiting.length > 0 && jsxs('section',{children:[jsx('div',{className:'group',children:'T’attend'}),draw(groups.waiting)]}),
-      groups.running.length > 0 && jsxs('section',{children:[jsx('div',{className:'group',children:'Au travail'}),draw(groups.running)]}),
-      groups.done.length > 0 && jsxs('section',{children:[jsxs('button',{type:'button',className:'disclosure','aria-expanded':done,onClick:()=>setDone(!done),children:[jsx(DisclosureCaret,{open:done}),`Terminé récemment · ${groups.done.length}${data.truncated ? '+' : ''}`]}),done && draw(groups.done.slice(0,limit)),done && groups.done.length > limit && jsx('button',{type:'button',className:'disclosure',onClick:()=>setLimit(limit+50),children:'Afficher les suivantes'})]})
-    ]})
-  ]})})
+  return jsxs('div',{className:'portal-sidebar hermes-activity',children:[jsxs('div',{className:'activity-head',children:[jsxs('div',{className:'portal-sidebar-brand',children:[jsx('div',{className:'portal-sidebar-wordmark',children:'Activité'}),jsx('div',{className:'portal-sidebar-brand-caption',children:data ? summary(rows) : ''})]}),menu]}),jsxs('div',{className:'activity-scroll',children:[
+    query.isLoading && !data && [0,1,2].map(i=>jsxs('div',{className:'placeholder',children:[jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'})]},i)),
+    query.isError && jsxs('div',{className:'message',children:[data ? 'Mise à jour impossible · ' : error404 ? 'Activité n’est pas encore chargée sur ce serveur Hermes. ' : 'Impossible de lire l’activité. ',jsx('button',{type:'button',onClick:()=>query.refetch(),children:'Réessayer'})]}),
+    data && data.errors.length > 0 && jsx('div',{className:'message',children:`Lecture incomplète : ${data.errors.join(', ')}`}),
+    data && data.failed.length > 0 && jsx('div',{className:'message',children:`Impossible de savoir quelles conversations t’attendent (${data.failed.join(', ')}).`}),
+    data && !groups.length && jsxs('div',{className:'message',children:[hasFilters ? 'Aucune conversation avec ces filtres. ' : 'Aucune conversation depuis 24 heures.',!!hasFilters && jsx('button',{type:'button',onClick:()=>save(viewValue(null)),children:'Réinitialiser'})]}),
+    groups.map(g=>{const opened=isOpen(g.id), cap=view.grouping === 'status' ? (g.id==='status:done' ? (limits[g.id] || 50) : Infinity) : (limits[g.id] || 5);let done=0;const visible=g.rows.filter(r=>bucket(r)!=='done' || ++done<=cap), remaining=done-Math.min(done,cap);return jsxs('section',{children:[jsx('div',{className:'portal-section-header',children:jsxs('button',{type:'button',className:'portal-section-title','aria-expanded':opened,onClick:()=>change('open',{...view.open,[g.id]:!opened}),children:[jsx('span',{className:'portal-section-label',children:g.label}),jsx(Codicon,{name:'chevron-down',className:'portal-section-chevron'}),jsx('span',{className:'portal-section-count',children:`${g.rows.length}${g.id==='status:done' && data?.truncated ? '+' : ''}`})]})}),opened && visible.map(r=>jsx(Entry,{row:r,now:data.now,focused},key(r))),opened && remaining>0 && jsx('button',{type:'button',className:'more',onClick:()=>setLimits({...limits,[g.id]:cap+(view.grouping==='status'?50:5)}),children:view.grouping==='status' ? 'Afficher les suivantes' : `Afficher ${remaining} de plus`})]},g.id)})
+  ]})]})
 }
 const css = `
-.hermes-activity {height:100%; min-width:0; overflow:auto; color:var(--ui-text-primary, var(--midground)); background:var(--artwork-panel-noise, none), linear-gradient(var(--portal-sidebar-panel-background, var(--background-base)), var(--portal-sidebar-panel-background, var(--background-base)))}
-.hermes-activity .content {min-width:0; padding:4px 16px}
-.hermes-activity button {color:inherit; font:inherit; background:none; border:0; cursor:pointer; text-align:left}
-.hermes-activity .message button {color:var(--ui-text-primary); text-decoration:underline}
-.hermes-activity button:focus-visible {outline:2px solid var(--ui-accent); outline-offset:-2px}
-.hermes-activity .header,.hermes-activity .disclosure {display:flex; align-items:center; gap:5px; width:100%; min-width:0; min-height:32px; padding:4px}
-.hermes-activity .header .meta {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-left:auto}
-.hermes-activity .group,.hermes-activity .disclosure,.hermes-activity .message {color:var(--ui-text-secondary); font-size:var(--portal-sidebar-label-size); padding:6px 4px}
-.hermes-activity section {margin-top:8px}
-.hermes-activity .row {display:block; width:calc(100% + 16px); min-width:0; min-height:44px; margin:0 -8px; padding:5px 12px; border-radius:6px}
-.hermes-activity button.row:hover,.hermes-activity button.disclosure:hover,.hermes-activity button.header:hover {background:var(--ui-row-hover-background)}
-.hermes-activity .row-inner {display:flex; align-items:flex-start; gap:7px; min-width:0}
-.hermes-activity .row-inner > :first-child {flex:none; margin-top:5px}
-.hermes-activity .lines {display:block; flex:1; min-width:0}
-.hermes-activity .title,.hermes-activity .meta {display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-.hermes-activity .meta {color:var(--ui-text-tertiary); font-size:var(--portal-type-meta-size)}
-.hermes-activity .sub {margin-left:18px; padding-left:5px; border-left:1px solid var(--ui-stroke-tertiary)}
-.hermes-activity .placeholder {padding:6px; min-height:44px}
-.hermes-activity .skeleton {height:10px; margin:4px 0; width:75%}
-.hermes-activity .skeleton.meta {width:55%}
-@media (pointer:coarse) {.hermes-activity .header,.hermes-activity .disclosure {min-height:44px}}
+.hermes-activity {display:flex;flex-direction:column;background:var(--artwork-panel-noise, none), var(--portal-sidebar-panel-background, var(--background-base));color:var(--ui-text-primary)}
+.hermes-activity .activity-head {display:flex;flex:none;justify-content:space-between;gap:var(--portal-sidebar-action-gap, 8px);padding:8px var(--portal-sidebar-head-end, 16px)}
+.hermes-activity .activity-scroll {min-height:0;overflow-y:auto;padding:0 var(--portal-sidebar-gutter, 16px)}
+.hermes-activity .portal-session-row {height:auto;padding-block:5px;align-items:flex-start}
+.hermes-activity .lines {display:flex;flex:1;min-width:0;flex-direction:column}
+.hermes-activity .portal-session-title,.hermes-activity .meta {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hermes-activity .meta,.hermes-activity .message,.hermes-activity .more {color:var(--portal-sidebar-meta, var(--ui-text-tertiary));font-size:var(--portal-type-meta-size, 12px)}
+.hermes-activity .metric {display:inline-flex;align-items:center;gap:3px}
+.hermes-activity .metric svg {width:12px;height:12px}
+.hermes-activity .activity-blocked {background:var(--ui-red, var(--ui-accent))}
+.hermes-activity .sub {margin-left:18px;border-left:1px solid var(--ui-stroke-tertiary)}
+.hermes-activity .more,.hermes-activity .message {padding:6px}
+.hermes-activity .message button {text-decoration:underline}
+.hermes-activity .placeholder {padding:6px}.hermes-activity .skeleton {height:10px;margin:4px 0;width:75%}
 `
 export default {id:'hermes-activity',name:'Activité',register(ctx) {
   const style = document.createElement('style'); style.textContent=css; document.head.appendChild(style)
-  ctx.onDispose(()=>{style.remove(); document.documentElement.style.removeProperty('--hermes-activity-max'); document.documentElement.style.removeProperty('--hermes-activity-height')})
-  ctx.register({id:'pane-bottom',area:'panes',title:'Activité',data:{placement:'left',collapsible:true,dock:{pane:'sessions',pos:'bottom'},height:'var(--hermes-activity-height, 14rem)',maxHeight:'var(--hermes-activity-max, 60vh)'},render:()=>jsx(Pane,{ctx})})
+  ctx.onDispose(()=>style.remove())
+  ctx.register({id:'pane-bottom',area:'panes',title:'Activité',data:{placement:'left',collapsible:true,headerVeto:true,dock:{pane:'sessions',pos:'bottom'},height:'40vh'},render:()=>jsx(Pane,{ctx})})
 }}

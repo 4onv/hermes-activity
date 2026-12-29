@@ -16,7 +16,7 @@ def db(path, schema):
     return conn
 
 
-SESSIONS = '''CREATE TABLE sessions (id TEXT, source TEXT, model TEXT, parent_session_id TEXT, started_at REAL, ended_at REAL, title TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, api_call_count INTEGER, last_activity_at REAL, turn_started_at REAL, archived INTEGER, hidden INTEGER);
+SESSIONS = '''CREATE TABLE sessions (id TEXT, source TEXT, model TEXT, parent_session_id TEXT, started_at REAL, ended_at REAL, title TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, api_call_count INTEGER, last_activity_at REAL, turn_started_at REAL, archived INTEGER, hidden INTEGER, cwd TEXT, project_id TEXT);
 CREATE INDEX idx_sessions_effective_activity ON sessions(COALESCE(last_activity_at, started_at));
 CREATE INDEX idx_sessions_parent ON sessions(parent_session_id);'''
 BOARDS = '''CREATE TABLE tasks (id TEXT, title TEXT, assignee TEXT, status TEXT, created_at REAL, started_at REAL, completed_at REAL, session_id TEXT, block_kind TEXT);
@@ -25,7 +25,7 @@ CREATE TABLE task_events (id INTEGER, task_id TEXT, kind TEXT, payload TEXT, cre
 
 
 def session(conn, ident, **kw):
-    row = dict(id=ident, source='cli', model='anthropic/claude-test', parent_session_id=None, started_at=NOW-100, ended_at=None, title=ident, input_tokens=1, output_tokens=2, cache_read_tokens=3, cache_write_tokens=4, api_call_count=1, last_activity_at=NOW-100, turn_started_at=None, archived=0, hidden=0)
+    row = dict(id=ident, source='cli', model='anthropic/claude-test', parent_session_id=None, started_at=NOW-100, ended_at=None, title=ident, input_tokens=1, output_tokens=2, cache_read_tokens=3, cache_write_tokens=4, api_call_count=1, last_activity_at=NOW-100, turn_started_at=None, archived=0, hidden=0, cwd=None, project_id=None)
     row.update(kw)
     conn.execute('INSERT INTO sessions VALUES (' + ','.join('?' for _ in row) + ')', list(row.values()))
 
@@ -115,3 +115,28 @@ def test_extra_board_failure_and_missing_worker(tmp_path, monkeypatch):
     assert result['conversations'][0]['running']
     card = result['conversations'][0]['delegations'][0]
     assert card['id'] is None and card['model'] is None and card['calls'] is None and card['tokens'] is None
+
+def test_project_resolution_and_broken_database(tmp_path, monkeypatch):
+    conn = db(tmp_path/'state.db', SESSIONS)
+    session(conn, 'explicit', cwd='/repo/sub', project_id='direct')
+    session(conn, 'workspace', cwd='/workspace/task')
+    session(conn, 'folder', cwd='/repo/sub/child')
+    session(conn, 'none', cwd='/repository')
+    conn.commit(); conn.close()
+    board = db(tmp_path/'kanban/boards/other/kanban.db', BOARDS)
+    board.execute('ALTER TABLE tasks ADD COLUMN workspace_path TEXT')
+    board.execute('ALTER TABLE tasks ADD COLUMN project_id TEXT')
+    board.execute("INSERT INTO tasks (id,workspace_path,project_id) VALUES ('x','/workspace/task','task')")
+    board.commit(); board.close()
+    projects = db(tmp_path/'projects.db', "CREATE TABLE projects(id TEXT,name TEXT,primary_path TEXT,archived INTEGER); CREATE TABLE project_folders(project_id TEXT,path TEXT);")
+    projects.executemany('INSERT INTO projects VALUES (?,?,?,?)', [('direct','Direct','/direct',0),('task','Tâche','/task',0),('broad','Large','/repo',0),('narrow','Précis','/other',0),('old','Archivé','/repo/sub/child',1)])
+    projects.execute("INSERT INTO project_folders VALUES ('narrow','/repo/sub')")
+    projects.commit(); projects.close()
+    api = load(monkeypatch, tmp_path)
+    result = api.activity()
+    rows = {r['id']:r for r in result['conversations']}
+    assert {k:r['project'] for k,r in rows.items()} == {'explicit':'direct','workspace':'task','folder':'narrow','none':None}
+    assert rows['explicit']['created_at'] == NOW-100 and 'cwd' not in rows['explicit']
+    assert {p['id']:p['name'] for p in result['projects']} == {'direct':'Direct','task':'Tâche','narrow':'Précis'}
+    (tmp_path/'projects.db').write_text('broken')
+    assert 'projects' in api.activity()['errors']
