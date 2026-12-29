@@ -23,13 +23,19 @@ En lecture seule : `state.db` de chaque profil (table `sessions`, et la date du 
 
 ## Installer
 
-1. Serveur : `hermes -p default plugins install file:///home/hermes/repos/hermes-activity --enable`
-2. Application reliée à ce serveur : copier `desktop/plugin.js` dans `~/.hermes/desktop-plugins/hermes-activity/`. Seul, sans `.hermes-package.json`, il est actif d’emblée.
-3. Application sur la même machine que le serveur, ou navigateur : Hermes Market › Plugins › Activité › « Desktop ».
+1. Serveur distant : `hermes -p default plugins install file:///home/hermes/repos/hermes-activity --enable` (utiliser le chemin du dépôt présent sur ce serveur).
+2. Mac : installer le même paquet depuis un dépôt accessible **sur le Mac**, par exemple `hermes -p default plugins install file:///Users/<utilisateur>/chemin/hermes-activity --enable`, puis ouvrir Hermes Desktop et activer sa partie Desktop si nécessaire. L’installation locale sert à matérialiser le fichier et son marqueur ; elle ne remplace pas l’installation sur le serveur. Les deux copies doivent être mises à jour ensemble.
+3. Dans Plugins, la fusion dépend du nom du dossier installé côté serveur et du champ `package` du marqueur Desktop, pas de l’adresse du serveur : les deux doivent être `hermes-activity`. Une copie manuelle sans marqueur donne une ligne Desktop distincte. Ne pas copier un marqueur venant du serveur : son `source` doit exister sur le Mac, sinon Hermes peut supprimer la copie. Si le Mac n’a pas de CLI ou de dépôt local, cette procédure n’est pas automatique : il faut fournir un paquet local valide et sa synchronisation, ou accepter deux lignes avec une copie autonome de `plugin.js`.
+
+### Migration de la disposition
+
+À la première ouverture de cette version, la nouvelle identité `pane-bottom` est adoptée sous les conversations, dépliée, même si l’ancien panneau `pane` était minimisé. L’ancien état interne plié est remplacé une seule fois par un nouveau réglage ; les choix suivants sont conservés. L’ancien identifiant non enregistré peut rester dans l’arbre sauvegardé, mais le rendu Hermes le masque. Sans `enforce`, les déplacements et replis suivants ne sont pas annulés au redémarrage. Cette migration dépend du comportement d’adoption du client Hermes : un panneau déjà placé ou masqué sous la nouvelle identité n’est pas réinitialisé ; si l’ancre « sessions » n’est pas disponible, Hermes utilise son placement de secours.
 
 ## Tester
 
 ```
 uv run -q --no-project --with pytest --with fastapi python -m pytest -q tests
 node --test tests/desktop.test.mjs
+# Test du modèle Hermes réel (Node 22.13+ et dépôt Hermes local)
+HERMES_DESKTOP_SRC=/chemin/hermes-agent/apps/desktop/src node --test tests/desktop.test.mjs
 ```

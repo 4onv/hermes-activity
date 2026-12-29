@@ -38,6 +38,13 @@ def load(monkeypatch, root):
     return module
 
 
+def test_plugin_registration_entrypoint():
+    spec = importlib.util.spec_from_file_location('activity_plugin', ROOT / '__init__.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.register(object()) is None
+
+
 def test_merged_conversations_delegations_and_errors(tmp_path, monkeypatch):
     a = db(tmp_path/'state.db', SESSIONS)
     session(a, 'parent', turn_started_at=NOW-150)
