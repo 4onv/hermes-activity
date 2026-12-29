@@ -1,5 +1,4 @@
-"""Activité: a sidebar section and its read-only API, nothing on the agent side."""
+"""Hermes Activity plugin."""
+from hermes_sdk import Plugin
 
-
-def register(ctx):
-    pass
+plugin = Plugin()

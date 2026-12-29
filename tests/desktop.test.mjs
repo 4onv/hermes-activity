@@ -5,14 +5,15 @@ import { join } from 'node:path'
 
 const source = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
 const stub = x => `data:text/javascript,${encodeURIComponent(x)}`
-const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host={state:{}}, useQuery=()=>globalThis.activityQuery || {isLoading:true}, useValue=()=>null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
+const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host={state:{profile:"profile"}}, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=()=>globalThis.activityQuery || {isLoading:true}, useValue=x=>x==="profile"?globalThis.activityProfile:null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
 const { default: plugin, activityHelpers: h } = await import(stub(code))
+globalThis.bundles = h.bundles
 
 test('registers a fixed-header bottom pane and persists the view', () => {
   const styles = [], values = new Map()
   globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild:node=>styles.push(node)}}
   let pane, dispose
-  const ctx = {register:p=>pane=p, onDispose:f=>dispose=f, storage:{get:(k,d)=>values.has(k)?values.get(k):d, set:(k,v)=>values.set(k,v)}}
+  const ctx = {i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose:f=>dispose=f, storage:{get:(k,d)=>values.has(k)?values.get(k):d, set:(k,v)=>values.set(k,v)}}
   plugin.register(ctx)
   assert.equal(pane.id, 'pane-bottom')
   assert.deepEqual(pane.data.dock, {pane:'sessions',pos:'bottom'})
@@ -33,29 +34,63 @@ test('registers a fixed-header bottom pane and persists the view', () => {
   grouping.props.children[1].props.children[1].props.onSelect({preventDefault(){prevented=true}})
   assert.equal(prevented, true)
   assert.equal(values.get('view').grouping, 'project')
+  const scope = menu.props.children[1].props.children[7]
+  scope.props.onSelect({preventDefault(){}})
+  assert.equal(values.get('view').allProfiles,true)
+  const restored = pane.render().type({ctx})
+  assert.equal(restored.props.children[0].props.children[1].props.children[1].props.children[7].props.checked,true)
   dispose()
 })
 
-test('activity request explicitly targets default profile', async () => {
+test('activity request uses active profile and explicit opt-in', async () => {
   let path
   const data = await h.fetchActivity({rest:async p=>{path=p;return {conversations:[]}}})
-  assert.equal(path, '/activity?profile=default')
+  assert.equal(path, '/activity')
+  await h.fetchActivity({rest:async p=>{path=p;return {conversations:[]}}},true)
+  assert.equal(path, '/activity?profile=default&all_profiles=true')
   assert.deepEqual(data.conversations, [])
+})
+
+test('a 404 names the profile and offers to include all profiles', () => {
+  const values = new Map([['view',{status:['done']}]])
+  let pane
+  globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild(){}}}
+  const ctx = {i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose(){}, storage:{get:(k,d)=>values.has(k)?values.get(k):d, set:(k,v)=>values.set(k,v)}}
+  globalThis.activityProfile = 'builder'
+  globalThis.activityQuery = {isError:true,error:new Error('404: Not Found'),refetch(){}}
+  const message = () => pane.render().type({ctx}).props.children[1].props.children[1].props.children
+  try {
+    plugin.register(ctx)
+    for (const [locale,text,label] of [['en',/not enabled in the builder profile/,'Include all profiles'],['fr',/pas activé dans le profil builder/,'Inclure tous les profils']]) {
+      globalThis.activityT = (k,...a) => {const v=h.bundles[locale][k];return typeof v === 'function' ? v(...a) : v}
+      assert.match(message()[0], text)
+      assert.equal(message()[1].props.children, label)
+    }
+    delete globalThis.activityT
+    message()[1].props.onClick()
+    assert.equal(values.get('view').allProfiles, true)
+    assert.deepEqual(values.get('view').status, ['done'])
+    assert.match(message()[0], /not enabled in the default profile/)
+    assert.equal(message()[1].props.children, 'Retry')
+    globalThis.activityQuery = {data:{conversations:[],errors:[],failed:[],now:3}}
+    pane.render().type({ctx}).props.children[1].props.children[4].props.children[1].props.onClick()
+    assert.deepEqual([values.get('view').status,values.get('view').allProfiles], [[],true])
+  } finally { delete globalThis.activityT; delete globalThis.activityQuery; delete globalThis.activityProfile }
 })
 
 test('header omits the summary while group count and host background remain', () => {
   let pane, style
   globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild:node=>{style=node}}}
-  const ctx = {register:p=>pane=p, onDispose(){}, storage:{get:(k,d)=>d, set(){}}}
+  const ctx = {i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose(){}, storage:{get:(k,d)=>d, set(){}}}
   globalThis.activityQuery = {data:{conversations:[{id:'one',profile:'p',state:'running',updated_at:1},{id:'two',profile:'p',state:'running',updated_at:2}],errors:[],failed:[],now:3}}
   try {
     plugin.register(ctx)
     const tree = pane.render().type({ctx})
     const brand = tree.props.children[0].props.children[0]
-    assert.equal(brand.props.children.props.children, 'Activité')
+    assert.equal(brand.props.children.props.children, 'Activity')
     const group = tree.props.children[1].props.children.at(-1)[0]
     const heading = group.props.children[0].props.children
-    assert.equal(heading.props.children[0].props.children, 'Au travail')
+    assert.equal(heading.props.children[0].props.children, 'Working')
     assert.equal(heading.props.children[2].props.children, '2')
     assert.match(tree.props.className, /\bportal-sidebar\b/)
     assert.doesNotMatch(style.textContent.match(/\.hermes-activity \{[^}]+\}/)[0], /background/)
@@ -86,7 +121,7 @@ test('host tree adopts the new identity once, without overriding later moves', {
   const {resolveAdoptTarget} = await import(stub(adoption))
   let pane
   globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild(){}}, documentElement:{style:{removeProperty(){}}}}
-  plugin.register({register:p=>pane=p, onDispose(){}})
+  plugin.register({i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose(){}})
   const old = 'hermes-activity:pane', id = `${plugin.id}:${pane.id}`
   let tree = model.split('row', [model.split('column', [model.group([old], {minimized:true}), model.group(['sessions'], {id:'sessions'})]), model.group(['workspace'])])
   const adopt = tree => {
@@ -126,8 +161,18 @@ test('group order and nesting protect waiting, live and cyclic rows', () => {
 
 test('usage and model formatting', () => {
   assert.equal(h.model('provider/claude-sonnet-5-6[1m]'), 'sonnet-5-6')
-  assert.equal(h.model(null), 'modèle inconnu')
-  assert.equal(h.usage({calls:1,tokens:0}), '1 tour · tokens non mesurés')
-  assert.equal(h.usage({calls:null,tokens:null}), 'tours non mesurés · tokens non mesurés')
-  assert.match(h.usage({calls:12,tokens:410000}), /12 tours · 410\s*k tokens/)
+  assert.equal(h.model(null), 'Unknown model')
+  assert.equal(h.usage({calls:1,tokens:0}), '1 turn · Tokens not measured')
+  assert.equal(h.usage({calls:null,tokens:null}), 'Turns not measured · Tokens not measured')
+  assert.match(h.usage({calls:12,tokens:410000}), /12 turns · 410\s*K tokens/)
+})
+
+test('locale bundles format numbers and durations and saved scope is explicit', () => {
+  for (const locale of ['en','fr']) {
+    const t = (k,...args) => typeof h.bundles[locale][k] === 'function' ? h.bundles[locale][k](...args) : h.bundles[locale][k]
+    assert.equal(h.age(0, 120, t), locale === 'en' ? '2 min ago' : 'il y a 2 min')
+    assert.match(h.usage({calls:1,tokens:1500},t), locale === 'en' ? /1\.5K/ : /1,5\s*k/)
+  }
+  assert.equal(h.viewValue({allProfiles:true}).allProfiles,true)
+  assert.equal(h.viewValue({allProfiles:'true'}).allProfiles,false)
 })

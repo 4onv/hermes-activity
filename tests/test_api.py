@@ -31,7 +31,7 @@ def session(conn, ident, **kw):
 
 
 def load(monkeypatch, root):
-    monkeypatch.setitem(sys.modules, 'hermes_constants', types.SimpleNamespace(get_default_hermes_root=lambda: root))
+    monkeypatch.setitem(sys.modules, 'hermes_constants', types.SimpleNamespace(get_default_hermes_root=lambda **kwargs: root, get_hermes_home=lambda: root))
     spec = importlib.util.spec_from_file_location('activity_api', ROOT / 'dashboard/plugin_api.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -39,10 +39,11 @@ def load(monkeypatch, root):
 
 
 def test_plugin_registration_entrypoint():
+    sys.modules.setdefault('hermes_sdk', types.SimpleNamespace(Plugin=type('Plugin', (), {})))
     spec = importlib.util.spec_from_file_location('activity_plugin', ROOT / '__init__.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.register(object()) is None
+    assert isinstance(module.plugin, sys.modules['hermes_sdk'].Plugin)
 
 
 def test_merged_conversations_delegations_and_errors(tmp_path, monkeypatch):
@@ -65,7 +66,7 @@ def test_merged_conversations_delegations_and_errors(tmp_path, monkeypatch):
     board.execute('INSERT INTO task_runs VALUES (?,?,?,?,?,?)', (1,'card','builder','running',NOW-20,NOW-200))
     board.execute('INSERT INTO task_events VALUES (?,?,?,?,?)', (1,'card','owner_admitted','{"session_id":"worker"}',NOW-100))
     board.commit(); board.close()
-    result = load(monkeypatch, tmp_path).activity()
+    result = load(monkeypatch, tmp_path).activity(all_profiles=True)
     assert [r['id'] for r in result['conversations']] == ['worker','parent','stale']
     parent, stale = result['conversations'][1:]
     assert parent['running'] and parent['tokens'] == 10 and not stale['running']
@@ -140,3 +141,15 @@ def test_project_resolution_and_broken_database(tmp_path, monkeypatch):
     assert {p['id']:p['name'] for p in result['projects']} == {'direct':'Direct','task':'Tâche','narrow':'Précis'}
     (tmp_path/'projects.db').write_text('broken')
     assert 'projects' in api.activity()['errors']
+
+def test_active_profile_isolation_and_explicit_opt_in(tmp_path, monkeypatch):
+    for path, ident in [(tmp_path/'state.db', 'default-session'), (tmp_path/'profiles/builder/state.db', 'builder-session'), (tmp_path/'profiles/other/state.db', 'other-session')]:
+        conn = db(path, SESSIONS)
+        session(conn, ident)
+        conn.commit(); conn.close()
+    api = load(monkeypatch, tmp_path)
+    assert [r['id'] for r in api.activity()['conversations']] == ['default-session']
+    monkeypatch.setattr(api, 'get_hermes_home', lambda: tmp_path/'profiles/builder')
+    assert [r['id'] for r in api.activity()['conversations']] == ['builder-session']
+    assert {r['id'] for r in api.activity(all_profiles=True)['conversations']} == {'default-session', 'builder-session', 'other-session'}
+    assert [r['id'] for r in api.activity()['conversations']] == ['builder-session']

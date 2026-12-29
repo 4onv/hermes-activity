@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 from fastapi import APIRouter
-from hermes_constants import get_default_hermes_root
+from hermes_constants import get_default_hermes_root, get_hermes_home
 
 router = APIRouter()
 FIELDS = '''id, source, model, parent_session_id, title, api_call_count AS calls,
@@ -48,11 +48,15 @@ def message_times(conn, rows):
 
 
 @router.get('/activity')
-def activity():
+def activity(all_profiles: bool = False):
     now = time.time()
-    root = Path(get_default_hermes_root())
-    profiles = {'default': root/'state.db'}
-    profiles.update({p.name: p/'state.db' for p in sorted((root/'profiles').glob('*')) if p.is_dir()})
+    home = Path(get_hermes_home())
+    root = Path(get_default_hermes_root(home=home))
+    profile = home.name if home.parent == root/'profiles' else 'default'
+    profiles = {profile: home/'state.db'}
+    if all_profiles:
+        profiles = {'default': root/'state.db'}
+        profiles.update({p.name: p/'state.db' for p in sorted((root/'profiles').glob('*')) if p.is_dir() and not p.name.startswith('.')})
     conversations, errors, profile_rows = [], [], {}
     for profile, path in profiles.items():
         if not path.exists():

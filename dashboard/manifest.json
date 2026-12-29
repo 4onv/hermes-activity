@@ -1,8 +1,8 @@
 {
   "name": "hermes-activity",
-  "label": "Activité",
-  "description": "Conversations récentes et délégations par état.",
-  "version": "0.2.1",
+  "label": "Activity",
+  "description": "Recent conversations and delegations by status.",
+  "version": "0.3.0",
   "tab": {"hidden": true},
   "api": "plugin_api.py"
 }
