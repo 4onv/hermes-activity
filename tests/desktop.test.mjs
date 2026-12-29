@@ -49,6 +49,8 @@ test('activity request uses active profile and explicit opt-in', async () => {
   await h.fetchActivity({rest:async p=>{path=p;return {conversations:[]}}},true)
   assert.equal(path, '/activity?profile=default&all_profiles=true')
   assert.deepEqual(data.conversations, [])
+  assert.deepEqual(await h.fetchActivity({rest:async()=>{throw new Error('404: Not Found')}}), {missing:true})
+  await assert.rejects(h.fetchActivity({rest:async()=>{throw new Error('500: broken')}}), /500/)
 })
 
 test('a 404 names the profile and offers to include all profiles', () => {
@@ -57,7 +59,7 @@ test('a 404 names the profile and offers to include all profiles', () => {
   globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild(){}}}
   const ctx = {i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose(){}, storage:{get:(k,d)=>values.has(k)?values.get(k):d, set:(k,v)=>values.set(k,v)}}
   globalThis.activityProfile = 'builder'
-  globalThis.activityQuery = {isError:true,error:new Error('404: Not Found'),refetch(){}}
+  globalThis.activityQuery = {data:{missing:true},refetch(){}}
   const message = () => pane.render().type({ctx}).props.children[1].props.children[1].props.children
   try {
     plugin.register(ctx)

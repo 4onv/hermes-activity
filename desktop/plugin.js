@@ -58,7 +58,12 @@ const timeout = promise => new Promise((resolve,reject) => {
 })
 async function fetchActivity(ctx, allProfiles=false) {
   // Requests follow the open chat's profile; the opt-in read goes through the default profile, where the plugin may be the only copy.
-  const data = await ctx.rest(allProfiles ? '/activity?profile=default&all_profiles=true' : '/activity')
+  let data
+  try { data = await ctx.rest(allProfiles ? '/activity?profile=default&all_profiles=true' : '/activity') } catch (e) {
+    // Returned, not thrown: an errored query with no data goes back to the loading state at every poll.
+    if (e?.status === 404 || e?.statusCode === 404 || /\b404\b/.test(e?.message || '')) return {missing:true}
+    throw e
+  }
   const profiles = [...new Set(data.conversations.filter(r=>r.running && r.source !== 'kanban').map(r=>r.profile))]
   const active = {}, failed = [], approvals = {}
   await Promise.all(profiles.map(async profile => {
@@ -130,7 +135,7 @@ function Pane({ctx}) {
   const [limits,setLimits] = useState({})
   const focused = useValue(host.state.focusedStoredSessionId)
   const query = useQuery({queryKey:['hermes-activity',view.allProfiles ? 'all' : profile], queryFn:()=>fetchActivity(ctx,view.allProfiles), refetchInterval:5000})
-  const data = query.data, rows = data?.conversations || []
+  const missing = query.data?.missing, data = missing ? undefined : query.data, rows = data?.conversations || []
   const groups = viewGroups(rows,view,data?.projects || [],t)
   const save = next => {setView(next);ctx.storage.set('view',next)}
   const reset = () => save(viewValue({allProfiles:view.allProfiles}))
@@ -144,10 +149,9 @@ function Pane({ctx}) {
   const projectOptions = (data?.projects || []).map(p=>[p.id,p.name]).concat([['',t('noProject')]])
   const profiles = [...new Set(rows.map(r=>r.profile))].sort().map(p=>[p,p])
   const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:jsx('button',{type:'button',className:'portal-sidebar-search-toggle','aria-label':t('filters'),'data-active':customized ? 'true' : undefined,onClick:e=>{const r=e.currentTarget.getBoundingClientRect();e.currentTarget.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:r.left,clientY:r.bottom}))},children:jsx(Codicon,{name:'list-filter'})})}),jsxs(ContextMenuContent,{children:[submenu(t('grouping'),'grouping',[['status',t('status')],['project',t('project')],['profile',t('profile')]]),submenu(t('sort'),'sort',[['updated',t('updated')],['created',t('created')],['tokens','Tokens']]),jsx(ContextMenuSeparator,{}),jsx('div',{className:'px-2 py-1 text-xs text-(--ui-text-tertiary)',children:t('filters')}),submenu(t('status'),'status',[['waiting',t('groupWaiting')],['running',t('groupRunning')],['done',t('done')]],true),submenu(t('project'),'project',projectOptions,true),submenu(t('profile'),'profile',profiles,true),jsx(ContextMenuCheckboxItem,{checked:view.allProfiles,onSelect:e=>{e.preventDefault();save({...view,allProfiles:!view.allProfiles,profile:[]})},children:t('allProfiles')}),jsx(ContextMenuSeparator,{}),jsx(ContextMenuItem,{onSelect:()=>change('open',{...view.open,...Object.fromEntries(groups.map(g=>[g.id,allClosed]))}),children:allClosed ? t('expandAll') : t('collapseAll')}),!!customized && jsx(ContextMenuItem,{onSelect:reset,children:t('reset')})]})]})
-  const error404 = query.error?.status === 404 || query.error?.statusCode === 404 || /\b404\b/.test(query.error?.message || '')
   return jsxs('div',{className:'portal-sidebar hermes-activity',children:[jsxs('div',{className:'activity-head',children:[jsx('div',{className:'portal-sidebar-brand',children:jsx('div',{className:'portal-sidebar-wordmark',children:t('activity')})}),menu]}),jsxs('div',{className:'activity-scroll',children:[
-    query.isLoading && !data && [0,1,2].map(i=>jsxs('div',{className:'placeholder',children:[jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'})]},i)),
-    query.isError && jsxs('div',{className:'message',children:[error404 ? t('notLoaded',view.allProfiles ? 'default' : profile || 'default') : data ? t('updateError') : t('readError'),error404 && !view.allProfiles ? jsx('button',{type:'button',onClick:()=>save({...view,allProfiles:true,profile:[]}),children:t('allProfiles')}) : jsx('button',{type:'button',onClick:()=>query.refetch(),children:t('retry')})]}),
+    query.isLoading && !query.data && [0,1,2].map(i=>jsxs('div',{className:'placeholder',children:[jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'})]},i)),
+    (missing || query.isError) && jsxs('div',{className:'message',children:[missing ? t('notLoaded',view.allProfiles ? 'default' : profile || 'default') : data ? t('updateError') : t('readError'),missing && !view.allProfiles ? jsx('button',{type:'button',onClick:()=>save({...view,allProfiles:true,profile:[]}),children:t('allProfiles')}) : jsx('button',{type:'button',onClick:()=>query.refetch(),children:t('retry')})]}),
     data && data.errors.length > 0 && jsx('div',{className:'message',children:t('incomplete',data.errors.join(', '))}),
     data && data.failed.length > 0 && jsx('div',{className:'message',children:t('statusError',data.failed.join(', '))}),
     data && !groups.length && jsxs('div',{className:'message',children:[hasFilters ? t('noFiltered') : t('noRecent'),!!hasFilters && jsx('button',{type:'button',onClick:reset,children:t('reset')})]}),
