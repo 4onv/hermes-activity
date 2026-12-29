@@ -129,7 +129,7 @@ function Pane({ctx}) {
   const [view,setView] = useState(()=>viewValue(ctx.storage.get('view',defaults)))
   const [limits,setLimits] = useState({})
   const focused = useValue(host.state.focusedStoredSessionId)
-  const query = useQuery({queryKey:['hermes-activity',profile,view.allProfiles], queryFn:()=>fetchActivity(ctx,view.allProfiles), refetchInterval:5000})
+  const query = useQuery({queryKey:['hermes-activity',view.allProfiles ? 'all' : profile], queryFn:()=>fetchActivity(ctx,view.allProfiles), refetchInterval:5000})
   const data = query.data, rows = data?.conversations || []
   const groups = viewGroups(rows,view,data?.projects || [],t)
   const save = next => {setView(next);ctx.storage.set('view',next)}

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 const source = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
 const stub = x => `data:text/javascript,${encodeURIComponent(x)}`
-const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host={state:{profile:"profile"}}, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=()=>globalThis.activityQuery || {isLoading:true}, useValue=x=>x==="profile"?globalThis.activityProfile:null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
+const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host={state:{profile:"profile"}}, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>(globalThis.activityKey=o.queryKey,globalThis.activityQuery) || {isLoading:true}, useValue=x=>x==="profile"?globalThis.activityProfile:null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
 const { default: plugin, activityHelpers: h } = await import(stub(code))
 globalThis.bundles = h.bundles
 
@@ -67,10 +67,12 @@ test('a 404 names the profile and offers to include all profiles', () => {
       assert.equal(message()[1].props.children, label)
     }
     delete globalThis.activityT
+    assert.deepEqual(globalThis.activityKey, ['hermes-activity','builder'])
     message()[1].props.onClick()
     assert.equal(values.get('view').allProfiles, true)
     assert.deepEqual(values.get('view').status, ['done'])
     assert.match(message()[0], /not enabled in the default profile/)
+    assert.deepEqual(globalThis.activityKey, ['hermes-activity','all'])
     assert.equal(message()[1].props.children, 'Retry')
     globalThis.activityQuery = {data:{conversations:[],errors:[],failed:[],now:3}}
     pane.render().type({ctx}).props.children[1].props.children[4].props.children[1].props.onClick()
