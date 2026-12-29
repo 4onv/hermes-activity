@@ -134,7 +134,7 @@ function Pane({ctx}) {
   const profiles = [...new Set(rows.map(r=>r.profile))].sort().map(p=>[p,p])
   const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:jsx('button',{type:'button',className:'portal-sidebar-search-toggle','aria-label':'Filtres','data-active':customized ? 'true' : undefined,onClick:e=>{const r=e.currentTarget.getBoundingClientRect();e.currentTarget.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:r.left,clientY:r.bottom}))},children:jsx(Codicon,{name:'list-filter'})})}),jsxs(ContextMenuContent,{children:[submenu('Regroupement','grouping',[['status','Statut'],['project','Projet'],['profile','Profil']]),submenu('Tri','sort',[['updated','Mis à jour'],['created','Créé'],['tokens','Tokens']]),jsx(ContextMenuSeparator,{}),jsx('div',{className:'px-2 py-1 text-xs text-(--ui-text-tertiary)',children:'Filtres'}),submenu('Statut','status',[['waiting','T’attend'],['running','Au travail'],['done','Terminé']],true),submenu('Projet','project',projectOptions,true),submenu('Profil','profile',profiles,true),jsx(ContextMenuSeparator,{}),jsx(ContextMenuItem,{onSelect:()=>change('open',{...view.open,...Object.fromEntries(groups.map(g=>[g.id,allClosed]))}),children:allClosed ? 'Tout déplier' : 'Tout replier'}),!!customized && jsx(ContextMenuItem,{onSelect:()=>save(viewValue(null)),children:'Réinitialiser'})]})]})
   const error404 = query.error?.status === 404 || query.error?.statusCode === 404 || /\b404\b/.test(query.error?.message || '')
-  return jsxs('div',{className:'portal-sidebar hermes-activity',children:[jsxs('div',{className:'activity-head',children:[jsxs('div',{className:'portal-sidebar-brand',children:[jsx('div',{className:'portal-sidebar-wordmark',children:'Activité'}),jsx('div',{className:'portal-sidebar-brand-caption',children:data ? summary(rows) : ''})]}),menu]}),jsxs('div',{className:'activity-scroll',children:[
+  return jsxs('div',{className:'portal-sidebar hermes-activity',children:[jsxs('div',{className:'activity-head',children:[jsx('div',{className:'portal-sidebar-brand',children:jsx('div',{className:'portal-sidebar-wordmark',children:'Activité'})}),menu]}),jsxs('div',{className:'activity-scroll',children:[
     query.isLoading && !data && [0,1,2].map(i=>jsxs('div',{className:'placeholder',children:[jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'})]},i)),
     query.isError && jsxs('div',{className:'message',children:[data ? 'Mise à jour impossible · ' : error404 ? 'Activité n’est pas encore chargée sur ce serveur Hermes. ' : 'Impossible de lire l’activité. ',jsx('button',{type:'button',onClick:()=>query.refetch(),children:'Réessayer'})]}),
     data && data.errors.length > 0 && jsx('div',{className:'message',children:`Lecture incomplète : ${data.errors.join(', ')}`}),
@@ -144,7 +144,7 @@ function Pane({ctx}) {
   ]})]})
 }
 const css = `
-.hermes-activity {display:flex;flex-direction:column;background:var(--artwork-panel-noise, none), var(--portal-sidebar-panel-background, var(--background-base));color:var(--ui-text-primary)}
+.hermes-activity {display:flex;flex-direction:column;color:var(--ui-text-primary)}
 .hermes-activity .activity-head {display:flex;flex:none;justify-content:space-between;gap:var(--portal-sidebar-action-gap, 8px);padding:8px var(--portal-sidebar-head-end, 16px)}
 .hermes-activity .activity-scroll {min-height:0;overflow-y:auto;padding:0 var(--portal-sidebar-gutter, 16px)}
 .hermes-activity .portal-session-row {height:auto;padding-block:5px;align-items:flex-start}

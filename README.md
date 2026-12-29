@@ -15,7 +15,7 @@ En lecture seule : `state.db` de chaque profil (sessions et dates des derniers m
 ## Installer
 
 1. Serveur distant : `hermes -p default plugins install file:///home/hermes/repos/hermes-activity --enable` (adapter le chemin au serveur).
-2. Sur le Mac, copier `desktop/plugin.js` dans `~/.hermes/desktop-plugins/hermes-activity/plugin.js` et placer à côté un fichier `.hermes-package.json` contenant exactement `{"package":"hermes-activity","version":"0.2.0"}`. Ne pas ajouter `source` : un chemin source inexistant conduit Hermes à supprimer le dossier.
+2. Sur le Mac, copier `desktop/plugin.js` dans `~/.hermes/desktop-plugins/hermes-activity/plugin.js` et placer à côté un fichier `.hermes-package.json` contenant exactement `{"package":"hermes-activity","version":"0.2.1"}`. Ne pas ajouter `source` : un chemin source inexistant conduit Hermes à supprimer le dossier.
 3. Dans Plugins, activer une fois la partie « Desktop » : une moitié marquée est désactivée par défaut. Mettre à jour ensemble le serveur et la copie Mac.
 
 ## Tester

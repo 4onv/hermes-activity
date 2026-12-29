@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 const source = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
 const stub = x => `data:text/javascript,${encodeURIComponent(x)}`
-const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host={state:{}}, useQuery=()=>({isLoading:true}), useValue=()=>null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
+const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host={state:{}}, useQuery=()=>globalThis.activityQuery || {isLoading:true}, useValue=()=>null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
 const { default: plugin, activityHelpers: h } = await import(stub(code))
 
 test('registers a fixed-header bottom pane and persists the view', () => {
@@ -41,6 +41,26 @@ test('activity request explicitly targets default profile', async () => {
   const data = await h.fetchActivity({rest:async p=>{path=p;return {conversations:[]}}})
   assert.equal(path, '/activity?profile=default')
   assert.deepEqual(data.conversations, [])
+})
+
+test('header omits the summary while group count and host background remain', () => {
+  let pane, style
+  globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild:node=>{style=node}}}
+  const ctx = {register:p=>pane=p, onDispose(){}, storage:{get:(k,d)=>d, set(){}}}
+  globalThis.activityQuery = {data:{conversations:[{id:'one',profile:'p',state:'running',updated_at:1},{id:'two',profile:'p',state:'running',updated_at:2}],errors:[],failed:[],now:3}}
+  try {
+    plugin.register(ctx)
+    const tree = pane.render().type({ctx})
+    const brand = tree.props.children[0].props.children[0]
+    assert.equal(brand.props.children.props.children, 'Activité')
+    const group = tree.props.children[1].props.children.at(-1)[0]
+    const heading = group.props.children[0].props.children
+    assert.equal(heading.props.children[0].props.children, 'Au travail')
+    assert.equal(heading.props.children[2].props.children, '2')
+    assert.match(tree.props.className, /\bportal-sidebar\b/)
+    assert.doesNotMatch(style.textContent.match(/\.hermes-activity \{[^}]+\}/)[0], /background/)
+    assert.doesNotMatch(style.textContent, /prefers-reduced-motion/)
+  } finally { delete globalThis.activityQuery }
 })
 
 test('filters before absorption and groups and sorts the surviving rows', () => {
