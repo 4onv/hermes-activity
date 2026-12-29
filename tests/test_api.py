@@ -69,6 +69,30 @@ def test_merged_conversations_delegations_and_errors(tmp_path, monkeypatch):
     assert parent['delegations'][2]['title'] == 'recherche'
 
 
+def test_running_message_times_and_cap(tmp_path, monkeypatch):
+    conn = db(tmp_path/'state.db', SESSIONS + '\nCREATE TABLE messages (session_id TEXT, timestamp REAL);')
+    session(conn, 'parent', turn_started_at=NOW-100, last_activity_at=NOW-1)
+    session(conn, 'sub', source='subagent', parent_session_id='parent', turn_started_at=NOW-100, last_activity_at=NOW-1)
+    session(conn, 'worker', source='kanban', turn_started_at=NOW-100, last_activity_at=NOW-1)
+    for i in range(102):
+        session(conn, f'done{i:03}', last_activity_at=NOW-1000-i)
+    conn.executemany('INSERT INTO messages VALUES (?,?)', [('parent', NOW-200), ('parent', NOW-150), ('sub', NOW-160), ('worker', NOW-170), ('done000', NOW-9000)])
+    conn.commit(); conn.close()
+    board = db(tmp_path/'kanban.db', BOARDS)
+    board.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)', ('card','Card','default','running',NOW-300,NOW-250,None,'parent',None))
+    board.execute('INSERT INTO task_runs VALUES (?,?,?,?,?,?)', (1,'card','default','running',NOW-2,NOW-250))
+    board.execute('INSERT INTO task_events VALUES (?,?,?,?,?)', (1,'card','owner_admitted','{"session_id":"worker"}',NOW-100))
+    board.commit(); board.close()
+    result = load(monkeypatch, tmp_path).activity()
+    rows = {r['id']: r for r in result['conversations']}
+    assert result['truncated'] is True and len(rows) == 102
+    assert rows['parent']['updated_at'] == NOW-150
+    assert rows['worker']['updated_at'] == NOW-170
+    assert rows['done000']['updated_at'] == NOW-1000
+    assert 'done100' not in rows and 'done101' not in rows
+    assert {d.get('card', d['id']): d['updated_at'] for d in rows['parent']['delegations']} == {'sub': NOW-160, 'card': NOW-170}
+
+
 def test_extra_board_failure_and_missing_worker(tmp_path, monkeypatch):
     conn = db(tmp_path/'state.db', SESSIONS)
     session(conn, 'parent', api_call_count=0, turn_started_at=NOW-30)

@@ -7,7 +7,7 @@ const key = r => `${r.profile}\u0000${r.id}`
 const waiting = s => s === 'question' || s === 'approval'
 function state(row, active, approvals) {
   const live = active[row.profile]?.[row.id]
-  if (live === 'waiting') return approvals[key(row)] || approvals[row.id] || 'question'
+  if (live === 'waiting') return approvals[key(row)] || 'question'
   if (live === 'working' || live === 'starting') return 'running'
   if (live === 'idle') return 'done'
   return row.running ? 'running' : 'done'
@@ -106,7 +106,7 @@ function Pane({ctx}) {
   const draw = rows => rows.map(r=>jsx(Entry,{row:r,now:data.now},key(r)))
   const error404 = query.error?.status === 404 || query.error?.statusCode === 404 || /\b404\b/.test(query.error?.message || '')
   return jsx('div',{className:'hermes-activity',children:jsxs('div',{ref:content,className:'content',children:[
-    jsxs('button',{type:'button',className:'header','aria-expanded':openPane,onClick:()=>{ctx.storage.set('open',!openPane);setOpen(!openPane)},children:[jsx(DisclosureCaret,{open:openPane}),jsx('strong',{children:'Activité'}),jsx('span',{className:'meta',children:summary(data?.conversations || [])})]}),
+    jsxs('button',{type:'button',className:'header','aria-expanded':openPane,onClick:()=>{ctx.storage.set('open',!openPane);setOpen(!openPane)},children:[jsx(DisclosureCaret,{open:openPane}),jsx('strong',{children:'Activité'}),jsx('span',{className:'meta',children:summary([...groups.waiting,...groups.running])})]}),
     openPane && jsxs('div',{className:'body',children:[
       query.isLoading && !data && [0,1,2].map(i=>jsxs('div',{className:'placeholder',children:[jsx(Skeleton,{className:'skeleton title'}),jsx(Skeleton,{className:'skeleton meta'}),jsx(Skeleton,{className:'skeleton meta'})]},i)),
       query.isError && jsxs('div',{className:'message',children:[data ? 'Mise à jour impossible' : error404 ? 'Activité n’est pas encore chargée sur ce serveur Hermes.' : 'Impossible de lire l’activité.', ' ',jsx('button',{type:'button',onClick:()=>query.refetch(),children:'Réessayer'})]}),
@@ -115,25 +115,27 @@ function Pane({ctx}) {
       data && !data.conversations.length && jsx('div',{className:'message',children:'Aucune conversation depuis 24 heures.'}),
       groups.waiting.length > 0 && jsxs('section',{children:[jsx('div',{className:'group',children:'T’attend'}),draw(groups.waiting)]}),
       groups.running.length > 0 && jsxs('section',{children:[jsx('div',{className:'group',children:'Au travail'}),draw(groups.running)]}),
-      groups.done.length > 0 && jsxs('section',{children:[jsxs('button',{type:'button',className:'disclosure','aria-expanded':done,onClick:()=>setDone(!done),children:[jsx(DisclosureCaret,{open:done}),`Terminé récemment · ${groups.done.length}`]}),done && draw(groups.done.slice(0,limit)),done && groups.done.length > limit && jsx('button',{type:'button',className:'disclosure',onClick:()=>setLimit(limit+50),children:'Afficher les suivantes'})]})
+      groups.done.length > 0 && jsxs('section',{children:[jsxs('button',{type:'button',className:'disclosure','aria-expanded':done,onClick:()=>setDone(!done),children:[jsx(DisclosureCaret,{open:done}),`Terminé récemment · ${groups.done.length}${data.truncated ? '+' : ''}`]}),done && draw(groups.done.slice(0,limit)),done && groups.done.length > limit && jsx('button',{type:'button',className:'disclosure',onClick:()=>setLimit(limit+50),children:'Afficher les suivantes'})]})
     ]})
   ]})})
 }
 const css = `
-.hermes-activity {height:100%; min-width:0; overflow:auto; color:var(--ui-text-primary)}
-.hermes-activity .content {min-width:0; padding:4px}
+.hermes-activity {height:100%; min-width:0; overflow:auto; color:var(--ui-text-primary); background:var(--artwork-panel-noise, none), var(--portal-sidebar-panel-background, transparent)}
+.hermes-activity .content {min-width:0; padding:4px 16px}
 .hermes-activity button {color:inherit; font:inherit; background:none; border:0; cursor:pointer; text-align:left}
 .hermes-activity button:focus-visible {outline:2px solid var(--ui-accent); outline-offset:-2px}
 .hermes-activity .header,.hermes-activity .disclosure {display:flex; align-items:center; gap:5px; width:100%; min-width:0; min-height:32px; padding:4px}
 .hermes-activity .header .meta {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-left:auto}
 .hermes-activity .group,.hermes-activity .disclosure,.hermes-activity .message {color:var(--ui-text-secondary); font-size:var(--portal-sidebar-label-size); padding:6px 4px}
-.hermes-activity .row {display:block; width:100%; min-width:0; min-height:44px; padding:5px 4px; border-radius:6px}
+.hermes-activity section {margin-top:8px}
+.hermes-activity .row {display:block; width:calc(100% + 16px); min-width:0; min-height:44px; margin:0 -8px; padding:5px 12px; border-radius:6px}
 .hermes-activity button.row:hover,.hermes-activity button.disclosure:hover,.hermes-activity button.header:hover {background:var(--ui-row-hover-background)}
 .hermes-activity .row-inner {display:flex; align-items:flex-start; gap:7px; min-width:0}
+.hermes-activity .row-inner > :first-child {flex:none; margin-top:5px}
 .hermes-activity .lines {display:block; flex:1; min-width:0}
 .hermes-activity .title,.hermes-activity .meta {display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .hermes-activity .meta {color:var(--ui-text-tertiary); font-size:var(--portal-type-meta-size)}
-.hermes-activity .sub {margin-left:18px; padding-left:5px; border-left:1px solid var(--ui-text-tertiary)}
+.hermes-activity .sub {margin-left:18px; padding-left:5px; border-left:1px solid var(--ui-stroke-tertiary)}
 .hermes-activity .placeholder {padding:6px; min-height:44px}
 .hermes-activity .skeleton {height:10px; margin:4px 0; width:75%}
 .hermes-activity .skeleton.meta {width:55%}

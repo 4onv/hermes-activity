@@ -9,7 +9,8 @@ const { activityHelpers: h } = await import(stub(code))
 
 test('states use live status, preserving fallback on failure', () => {
   const row = { id:'x', profile:'p', running:true }
-  assert.equal(h.state(row, {p:{x:'waiting'}}, {x:'approval'}), 'approval')
+  assert.equal(h.state(row, {p:{x:'waiting'}}, {'p\u0000x':'approval'}), 'approval')
+  assert.equal(h.state(row, {p:{x:'waiting'}}, {x:'approval'}), 'question')
   assert.equal(h.state(row, {p:{x:'working'}}, {}), 'running')
   assert.equal(h.state(row, {p:{x:'starting'}}, {}), 'running')
   assert.equal(h.state(row, {p:{x:'idle'}}, {}), 'done')

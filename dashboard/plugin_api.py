@@ -34,6 +34,19 @@ def selected(conn, sql, values, prefix=()):
     return result
 
 
+def message_times(conn, rows):
+    running = {r['id']: r for r in rows if r['running']}
+    try:
+        messages = selected(conn, 'SELECT session_id, MAX(timestamp) AS timestamp FROM messages WHERE session_id IN ({}) GROUP BY session_id', running)
+    except sqlite3.OperationalError as exc:
+        if 'no such table: messages' not in str(exc):
+            raise
+        return
+    for message in messages:
+        if message['timestamp'] is not None:
+            running[message['session_id']]['updated_at'] = message['timestamp']
+
+
 @router.get('/activity')
 def activity():
     now = time.time()
@@ -57,8 +70,9 @@ def activity():
                 for part in chunks(by_id):
                     subs.extend(conn.execute(f'''SELECT {FIELDS} FROM sessions WHERE parent_session_id IN ({','.join('?' for _ in part)})
                         AND source='subagent' AND (COALESCE(last_activity_at,started_at)>? OR (turn_started_at IS NOT NULL AND ended_at IS NULL AND last_activity_at>?))''', (now-300, *part, now-86400, now-300)))
-                for sub in subs:
-                    d = dict(sub)
+                subs = [dict(sub) for sub in subs]
+                message_times(conn, rows + subs)
+                for d in subs:
                     parent = d.pop('parent_session_id')
                     d.update(kind='subagent', profile=profile, state='running' if d.pop('running') else 'done')
                     if d['title'] and d['title'].startswith('Subagent: '):
@@ -100,7 +114,8 @@ def activity():
                     except (ValueError, AttributeError, TypeError):
                         worker = None
                     profile = (run['profile'] if run else None) or task['assignee']
-                    d = dict(kind='card', card=task['id'], title=task['title'], state='waiting' if task['status']=='blocked' and task['block_kind']=='needs_input' else task['status'], profile=profile, id=None, model=None, calls=None, tokens=None, updated_at=max([v for v in (task['created_at'],task['started_at'],task['completed_at'],run['last_heartbeat_at'] if run else None) if v is not None], default=0))
+                    base = max([v for v in (task['created_at'],task['started_at'],task['completed_at']) if v is not None], default=0)
+                    d = dict(kind='card', card=task['id'], title=task['title'], state='waiting' if task['status']=='blocked' and task['block_kind']=='needs_input' else task['status'], profile=profile, id=None, model=None, calls=None, tokens=None, updated_at=max(base, (run['last_heartbeat_at'] or 0) if run else 0), _base=base)
                     board_cards.append((task['session_id'], worker, d))
                 cards.extend(board_cards)
         except (sqlite3.Error, OSError, KeyError, IndexError):
@@ -110,20 +125,29 @@ def activity():
         ids = {worker for _, worker, d in cards if d['profile']==profile and worker}
         try:
             with closing(connect(path)) as conn:
-                workers = selected(conn, f'SELECT {FIELDS} FROM sessions WHERE id IN ({{}})', ids, (now-300,))
+                workers = [dict(r) for r in selected(conn, f'SELECT {FIELDS} FROM sessions WHERE id IN ({{}})', ids, (now-300,))]
+                message_times(conn, workers)
                 lookup = {r['id']: r for r in workers}
                 for _, worker, d in cards:
                     if d['profile'] == profile and worker in lookup:
                         r = lookup[worker]
-                        d.update(id=worker, model=r['model'], calls=r['calls'], tokens=r['tokens'], updated_at=max(d['updated_at'], r['updated_at'] or 0))
+                        d.update(id=worker, model=r['model'], calls=r['calls'], tokens=r['tokens'], updated_at=max(d['_base'], r['updated_at'] or 0))
         except (sqlite3.Error, OSError):
             if profile not in errors:
                 errors.append(profile)
     for parent, _, card in cards:
+        card.pop('_base')
         for row in parents[parent]:
             row['delegations'].append(card.copy())
     for row in conversations:
         row['running'] = bool(row['running'])
         row.pop('parent_session_id'); row['delegations'].sort(key=lambda d: (0 if d['state']=='waiting' else 1 if d['state']=='running' else 2, -d['updated_at']))
     conversations.sort(key=lambda r: r['updated_at'], reverse=True)
-    return {'now': now, 'conversations': conversations, 'errors': errors}
+    others = 0
+    kept = []
+    for row in conversations:
+        if row['running'] or others < 100:
+            kept.append(row)
+        if not row['running']:
+            others += 1
+    return {'now': now, 'conversations': kept, 'errors': errors, 'truncated': others > 100}
