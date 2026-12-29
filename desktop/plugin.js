@@ -106,7 +106,7 @@ function Pane({ctx}) {
   const draw = rows => rows.map(r=>jsx(Entry,{row:r,now:data.now},key(r)))
   const error404 = query.error?.status === 404 || query.error?.statusCode === 404 || /\b404\b/.test(query.error?.message || '')
   return jsx('div',{className:'hermes-activity',children:jsxs('div',{ref:content,className:'content',children:[
-    jsxs('button',{type:'button',className:'header','aria-expanded':openPane,onClick:()=>{ctx.storage.set('open',!openPane);setOpen(!openPane)},children:[jsx(DisclosureCaret,{open:openPane}),jsx('strong',{children:'Activité'}),jsx('span',{className:'meta',children:summary([...groups.waiting,...groups.running])})]}),
+    jsxs('button',{type:'button',className:'header','aria-expanded':openPane,onClick:()=>{ctx.storage.set('open',!openPane);setOpen(!openPane)},children:[jsx(DisclosureCaret,{open:openPane}),jsx('strong',{children:'Activité'}),jsx('span',{className:'meta',children:data && summary([...groups.waiting,...groups.running])})]}),
     openPane && jsxs('div',{className:'body',children:[
       query.isLoading && !data && [0,1,2].map(i=>jsxs('div',{className:'placeholder',children:[jsx(Skeleton,{className:'skeleton title'}),jsx(Skeleton,{className:'skeleton meta'}),jsx(Skeleton,{className:'skeleton meta'})]},i)),
       query.isError && jsxs('div',{className:'message',children:[data ? 'Mise à jour impossible' : error404 ? 'Activité n’est pas encore chargée sur ce serveur Hermes.' : 'Impossible de lire l’activité.', ' ',jsx('button',{type:'button',onClick:()=>query.refetch(),children:'Réessayer'})]}),
@@ -123,6 +123,7 @@ const css = `
 .hermes-activity {height:100%; min-width:0; overflow:auto; color:var(--ui-text-primary); background:var(--artwork-panel-noise, none), var(--portal-sidebar-panel-background, transparent)}
 .hermes-activity .content {min-width:0; padding:4px 16px}
 .hermes-activity button {color:inherit; font:inherit; background:none; border:0; cursor:pointer; text-align:left}
+.hermes-activity .message button {color:var(--ui-text-primary); text-decoration:underline}
 .hermes-activity button:focus-visible {outline:2px solid var(--ui-accent); outline-offset:-2px}
 .hermes-activity .header,.hermes-activity .disclosure {display:flex; align-items:center; gap:5px; width:100%; min-width:0; min-height:32px; padding:4px}
 .hermes-activity .header .meta {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-left:auto}
