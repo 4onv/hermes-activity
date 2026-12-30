@@ -1,4 +1,4 @@
-import { host, usePluginI18n, useQuery, useValue, CopyButton, RowButton, SidebarRowLead, Codicon, Tip, Skeleton, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuCheckboxItem } from '@hermes/plugin-sdk'
+import { host, usePluginI18n, useQuery, useValue, CopyButton, RowButton, SidebarRowLead, Codicon, Tip, Skeleton, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuCheckboxItem, Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, Input, Button } from '@hermes/plugin-sdk'
 import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
@@ -9,6 +9,8 @@ const bundles = {
 const english = (key,...args) => typeof bundles.en[key] === 'function' ? bundles.en[key](...args) : bundles.en[key] || key
 Object.assign(bundles.en, {openTab:'Open in new tab', newWindow:'New window', copyId:'Copy ID', copyError:'Could not copy the ID.'})
 Object.assign(bundles.fr, {openTab:'Ouvrir dans un nouvel onglet', newWindow:'Nouvelle fenêtre', copyId:'Copier l’identifiant', copyError:'Impossible de copier l’identifiant.'})
+Object.assign(bundles.en, {rename:'Rename…', renameTitle:'Rename chat', save:'Save', cancel:'Cancel', markUnread:'Mark as unread', markRead:'Mark as read', archive:'Archive', branch:'Branch', export:'Export', delete:'Delete', deleteTitle:'Delete chat?', deleteDesc:title=>`This will permanently delete “${title}”. This cannot be undone.`, actionError:'Could not update this conversation.', archived:'Chat archived', undo:'Undo', exported:'Chat exported'})
+Object.assign(bundles.fr, {rename:'Renommer', renameTitle:'Renommer la discussion', save:'Enregistrer', cancel:'Annuler', markUnread:'Marquer comme non lue', markRead:'Marquer comme lue', archive:'Archiver', branch:'Branche', export:'Exporter', delete:'Supprimer', deleteTitle:'Supprimer la discussion ?', deleteDesc:title=>`« ${title} » sera définitivement supprimée. Cette action est irréversible.`, actionError:'Impossible de modifier cette conversation.', archived:'Discussion archivée', undo:'Annuler', exported:'Discussion exportée'})
 
 const ID = 'hermes-activity'
 const num = t => new Intl.NumberFormat(t('locale'), {notation:'compact', maximumFractionDigits:1})
@@ -82,7 +84,7 @@ async function fetchActivity(ctx, allProfiles=false) {
   }))
   return {...data, failed, conversations:data.conversations.map(r=>({...r,state:state(r,active,approvals)}))}
 }
-function open(row, t, intent='in-place') { return Promise.resolve().then(()=>host.openSession(row.id,{profile:row.profile,intent})).catch(e=>host.notifyError(e,t('openError'))) }
+function open(row, t, intent='sidebar') { return Promise.resolve().then(()=>host.openSession(row.id,{profile:row.profile,intent})).catch(e=>host.notifyError(e,t('openError'))) }
 async function createChat({project, profile}, name, t=english) {
   if (!project) { await host.newChat(profile); return null }
   const {projects} = await host.request('projects.list', {profile})
@@ -123,12 +125,37 @@ function viewGroups(rows, view, projects=[], t=english) {
     return rank(a)-rank(b) || Math.max(...b.rows.map(r=>r.updated_at || 0))-Math.max(...a.rows.map(r=>r.updated_at || 0))
   })
 }
-export const activityHelpers = { state, group, model, usage, filterRows, sortRows, viewGroups, viewValue, fetchActivity, createChat, age, bundles }
+async function sessionAction(ctx, row, fields) {
+  if (!row.id || !row.profile) throw new Error('Missing session owner')
+  return ctx.rest(`/sessions/${encodeURIComponent(row.id)}/action?profile=${encodeURIComponent(row.profile)}`, {method:'POST',body:{profile:row.profile,...fields}})
+}
+async function branch(row) {
+  if (!row.id || !row.profile) throw new Error('Missing session owner')
+  const result = await host.request('session.branch_stored',{profile:row.profile,parent_session_id:row.id,idempotency_key:crypto.randomUUID()})
+  await host.openSession(result.stored_session_id || result.session_id,{profile:row.profile})
+}
+async function exportChat(ctx,row) {
+  if (!row.id || !row.profile) throw new Error('Missing session owner')
+  const data = await ctx.rest(`/sessions/${encodeURIComponent(row.id)}/export?profile=${encodeURIComponent(row.profile)}`)
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
+  try { const a = document.createElement('a'); a.href=url; a.download=`session-${row.id.replace(/[^a-zA-Z0-9_-]/g,'').slice(0,40) || 'export'}.json`; a.click() } finally { URL.revokeObjectURL(url) }
+}
+export const activityHelpers = { state, group, model, usage, filterRows, sortRows, viewGroups, viewValue, fetchActivity, createChat, sessionAction, branch, exportChat, age, bundles }
 const dot = s => waiting(s) || s === 'waiting' ? 'size-1.5 rounded-full bg-ds-warning' : s === 'running' ? 'size-1.5 rounded-full bg-(--ui-accent)' : s === 'blocked' ? 'size-1.5 rounded-full activity-blocked' : 'size-1 rounded-full bg-(--ui-text-quaternary)'
-function Entry({row, now, focused, show, delegation=false}) {
+function Entry({row, now, focused, show, ctx, refresh, delegation=false}) {
   const t = usePluginI18n(ID)
   const gatewayProfile = useValue(host.state.gatewayProfile)
   const [expanded, setExpanded] = useState(false)
+  const [dialog, setDialog] = useState(null)
+  const [value, setValue] = useState(row.title || '')
+  const [busy, setBusy] = useState(false)
+  const run = async action => { try { await action(); await refresh?.() } catch (e) { host.notifyError(e,t('actionError')) } }
+  const mutate = fields => sessionAction(ctx,row,fields)
+  const submit = async () => {
+    if (busy) return
+    setBusy(true)
+    try { await mutate(dialog === 'delete' ? {delete:true} : {title:value.trim()}); setDialog(null); await refresh?.() } catch (e) { host.notifyError(e,t('actionError')) } finally { setBusy(false) }
+  }
   const isCard = delegation && row.kind === 'card'
   const text = t((isCard && row.state === 'done') ? 'cardDone' : `state_${row.state}`)
   const title = row.title || t('untitled')
@@ -144,9 +171,17 @@ function Entry({row, now, focused, show, delegation=false}) {
     // shortcut: the SDK drops the owner route for window opens, omit other profiles until it forwards it.
     row.profile && row.profile === gatewayProfile && jsxs(ContextMenuItem,{onSelect:()=>open(row,t,'window'),children:[jsx(Codicon,{name:'link-external',size:'0.875rem'}),jsx('span',{children:t('newWindow')})]}),
     jsx(ContextMenuSeparator,{}),
-    jsx(CopyButton,{appearance:'context-menu-item',errorMessage:t('copyError'),iconClassName:'size-3.5 text-current',label:t('copyId'),onCopyError:e=>host.notifyError(e,t('copyError')),text:row.id})
+    jsxs(ContextMenuItem,{onSelect:()=>{setValue(row.title || '');setDialog('rename')},children:[jsx(Codicon,{name:'edit'}),t('rename')]}),
+    row.unread != null && jsxs(ContextMenuItem,{onSelect:()=>run(()=>mutate({unread:!row.unread})),children:[jsx(Codicon,{name:row.unread?'mail-read':'mail'}),t(row.unread?'markRead':'markUnread')]}),
+    jsx(CopyButton,{appearance:'context-menu-item',errorMessage:t('copyError'),iconClassName:'size-3.5 text-current',label:t('copyId'),onCopyError:e=>host.notifyError(e,t('copyError')),text:row.id}),
+    jsx(ContextMenuSeparator,{}),
+    jsxs(ContextMenuItem,{onSelect:()=>run(()=>branch(row)),children:[jsx(Codicon,{name:'repo-forked'}),t('branch')]}),
+    jsxs(ContextMenuItem,{onSelect:()=>run(async()=>{await exportChat(ctx,row);host.notify({kind:'success',message:t('exported')})}),children:[jsx(Codicon,{name:'cloud-download'}),t('export')]}),
+    jsx(ContextMenuSeparator,{}),
+    jsxs(ContextMenuItem,{onSelect:()=>run(async()=>{await mutate({archived:true});host.notify({kind:'success',message:t('archived'),durationMs:4000,action:{label:t('undo'),onClick:()=>run(()=>mutate({archived:false}))}})}),children:[jsx(Codicon,{name:'archive'}),t('archive')]}),
+    jsxs(ContextMenuItem,{className:'text-destructive focus:text-destructive',onSelect:()=>setDialog('delete'),children:[jsx(Codicon,{name:'trash'}),t('delete')]})
   ]})]})
-  return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? menu : jsxs('div',{className:'portal-session-row',children:content})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${t('delegations',num(t).format(ds.length),ds.length)} · ${summary(ds,t)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,show,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
+  return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? menu : jsxs('div',{className:'portal-session-row',children:content})}),jsx(Dialog,{open:!!dialog,onOpenChange:o=>!o && !busy && setDialog(null),children:jsxs(DialogContent,{children:[jsx(DialogHeader,{children:jsx(DialogTitle,{children:t(dialog === 'delete' ? 'deleteTitle':'renameTitle')})}),dialog === 'delete' ? jsx('p',{children:t('deleteDesc',title)}) : jsx(Input,{'aria-label':t('renameTitle'),autoFocus:true,value,onChange:e=>setValue(e.target.value),onKeyDown:e=>{if(e.key==='Enter'){e.preventDefault();submit()}}}),jsxs(DialogFooter,{children:[jsx(Button,{variant:'ghost',disabled:busy,onClick:()=>setDialog(null),children:t('cancel')}),jsx(Button,{variant:dialog === 'delete' ? 'destructive' : 'default',disabled:busy,onClick:submit,children:t(dialog === 'delete' ? 'delete':'save')})]})]})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${t('delegations',num(t).format(ds.length),ds.length)} · ${summary(ds,t)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,show,ctx,refresh,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
 }
 function ActivityTitle() {
   const t = usePluginI18n(ID)
@@ -213,7 +248,7 @@ function Pane({ctx}) {
     data && data.errors.length > 0 && jsx('div',{className:'message',children:t('incomplete',data.errors.join(', '))}),
     data && data.failed.length > 0 && jsx('div',{className:'message',children:t('statusError',data.failed.join(', '))}),
     data && !groups.length && jsxs('div',{className:'message',children:[hasFilters ? t('noFiltered') : t('noRecent'),!!hasFilters && jsx('button',{type:'button',onClick:reset,children:t('reset')})]}),
-    groups.map(g=>{const opened=isOpen(g.id), cap=view.grouping === 'status' ? (g.id==='status:done' ? (limits[g.id] || 50) : Infinity) : (limits[g.id] || 5);let done=0;const visible=g.rows.filter(r=>bucket(r)!=='done' || ++done<=cap), remaining=done-Math.min(done,cap);return jsxs('section',{children:[jsxs('div',{className:'portal-section-header',children:[jsxs('button',{type:'button',className:'portal-section-title','aria-expanded':opened,onClick:()=>change('open',{...view.open,[g.id]:!opened}),children:[jsx('span',{className:'portal-section-label',children:g.label}),jsx(Codicon,{name:'chevron-down',className:'portal-section-chevron'}),jsx('span',{className:'portal-section-count',children:`${num(t).format(g.rows.length)}${g.id==='status:done' && data?.truncated ? '+' : ''}`})]}),view.grouping !== 'status' && plus(g)]}),opened && visible.map(r=>jsx(Entry,{row:r,now:data.now,focused,show:view.show},key(r))),opened && remaining>0 && jsx('button',{type:'button',className:'more',onClick:()=>setLimits({...limits,[g.id]:cap+(view.grouping==='status'?50:5)}),children:view.grouping==='status' ? t('showNext') : t('showMore',num(t).format(remaining))})]},g.id)})
+    groups.map(g=>{const opened=isOpen(g.id), cap=view.grouping === 'status' ? (g.id==='status:done' ? (limits[g.id] || 50) : Infinity) : (limits[g.id] || 5);let done=0;const visible=g.rows.filter(r=>bucket(r)!=='done' || ++done<=cap), remaining=done-Math.min(done,cap);return jsxs('section',{children:[jsxs('div',{className:'portal-section-header',children:[jsxs('button',{type:'button',className:'portal-section-title','aria-expanded':opened,onClick:()=>change('open',{...view.open,[g.id]:!opened}),children:[jsx('span',{className:'portal-section-label',children:g.label}),jsx(Codicon,{name:'chevron-down',className:'portal-section-chevron'}),jsx('span',{className:'portal-section-count',children:`${num(t).format(g.rows.length)}${g.id==='status:done' && data?.truncated ? '+' : ''}`})]}),view.grouping !== 'status' && plus(g)]}),opened && visible.map(r=>jsx(Entry,{row:r,now:data.now,focused,show:view.show,ctx,refresh:query.refetch},key(r))),opened && remaining>0 && jsx('button',{type:'button',className:'more',onClick:()=>setLimits({...limits,[g.id]:cap+(view.grouping==='status'?50:5)}),children:view.grouping==='status' ? t('showNext') : t('showMore',num(t).format(remaining))})]},g.id)})
   ]})]})
 }
 const css = `

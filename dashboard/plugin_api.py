@@ -2,13 +2,57 @@
 import json
 import sqlite3
 import time
+import uuid
 from contextlib import closing
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 from hermes_constants import get_default_hermes_root, get_hermes_home
 
 router = APIRouter()
+
+
+class SessionAction(BaseModel):
+    profile: str
+    title: str | None = None
+    archived: bool | None = None
+    unread: bool | None = None
+    delete: bool = False
+
+
+def owner_profile(profile):
+    home = Path(get_hermes_home())
+    root = Path(get_default_hermes_root(home=home))
+    if not profile or profile in ('.', '..') or '/' in profile or '\\' in profile:
+        raise HTTPException(400, 'Invalid profile')
+    path = root if profile == 'default' else root/'profiles'/profile
+    if not (path/'state.db').is_file():
+        raise HTTPException(404, 'Profile not found')
+    return profile
+
+
+@router.post('/sessions/{session_id}/action')
+async def session_action(session_id: str, body: SessionAction, request: Request):
+    from hermes_cli.web_routers.sessions import get_session_mutation_snapshot, delete_session_endpoint, rename_session_endpoint
+    from hermes_cli.web_models import SessionRename
+    profile = owner_profile(body.profile)
+    fields = {k: getattr(body, k) for k in ('title', 'archived', 'unread') if getattr(body, k) is not None}
+    if (body.delete and fields) or (not body.delete and len(fields) != 1):
+        raise HTTPException(400, 'Choose one action')
+    snapshot = await get_session_mutation_snapshot(session_id, request, profile)
+    if not snapshot['exists']:
+        raise HTTPException(404, 'Session not found')
+    identity = dict(request_id=str(uuid.uuid4()), expected_revision=snapshot['runtime_revision'], expected_generation=snapshot['runtime_generation'])
+    if body.delete:
+        return await delete_session_endpoint(session_id, request, profile=profile, **identity)
+    return await rename_session_endpoint(session_id, SessionRename(profile=profile, **fields, **identity), request)
+
+
+@router.get('/sessions/{session_id}/export')
+async def session_export(session_id: str, profile: str):
+    from hermes_cli.web_routers.sessions import export_session_endpoint
+    return await export_session_endpoint(session_id, owner_profile(profile))
 FIELDS = '''id, source, model, parent_session_id, title, api_call_count AS calls,
  COALESCE(input_tokens,0)+COALESCE(output_tokens,0)+COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0) AS tokens,
  COALESCE(last_activity_at,started_at) AS updated_at,
@@ -69,6 +113,12 @@ def activity(all_profiles: bool = False):
                     AND COALESCE(hidden,0)=0 AND COALESCE(archived,0)=0
                     AND (api_call_count>0 OR (turn_started_at IS NOT NULL AND ended_at IS NULL AND last_activity_at > ?))''', (now-300, now-86400, now-300)).fetchall()
                 rows = [dict(r, profile=profile, delegations=[]) for r in rows]
+                columns = {r['name'] for r in conn.execute('PRAGMA table_info(sessions)')}
+                if 'last_read_at' in columns:
+                    unread = selected(conn, '''SELECT id, last_read_at IS NOT NULL AND COALESCE(last_activity_at,started_at)>last_read_at AS unread FROM sessions WHERE id IN ({})''', [r['id'] for r in rows])
+                    flags = {r['id']: bool(r['unread']) for r in unread}
+                    for row in rows:
+                        row['unread'] = flags[row['id']]
                 by_id = {r['id']: r for r in rows}
                 subs = []
                 for part in chunks(by_id):

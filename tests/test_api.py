@@ -153,3 +153,54 @@ def test_active_profile_isolation_and_explicit_opt_in(tmp_path, monkeypatch):
     assert [r['id'] for r in api.activity()['conversations']] == ['builder-session']
     assert {r['id'] for r in api.activity(all_profiles=True)['conversations']} == {'default-session', 'builder-session', 'other-session'}
     assert [r['id'] for r in api.activity()['conversations']] == ['builder-session']
+
+
+def test_activity_exposes_persisted_read_state(tmp_path, monkeypatch):
+    conn = db(tmp_path/'state.db', SESSIONS)
+    conn.execute('ALTER TABLE sessions ADD COLUMN last_read_at REAL')
+    for ident, watermark in [('unread', 0), ('read', NOW), ('untracked', None)]:
+        conn.execute('''INSERT INTO sessions(id,source,started_at,last_activity_at,api_call_count,last_read_at)
+                        VALUES (?, 'cli', ?, ?, 1, ?)''', (ident, NOW-100, NOW-20, watermark))
+    conn.commit(); conn.close()
+    rows = load(monkeypatch, tmp_path).activity()['conversations']
+    assert {r['id']: r['unread'] for r in rows} == {'unread': True, 'read': False, 'untracked': False}
+
+
+def test_session_actions_route_only_to_the_explicit_owner(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import hermes_cli.web_routers.sessions as native
+
+    for profile in ('default', 'builder'):
+        path = tmp_path/'state.db' if profile == 'default' else tmp_path/'profiles'/profile/'state.db'
+        conn = db(path, SESSIONS)
+        session(conn, 'same')
+        conn.commit(); conn.close()
+    api = load(monkeypatch, tmp_path)
+    rows = {p: {'same': {'title': p, 'archived': False, 'unread': False}} for p in ('default', 'builder')}
+    async def snapshot(sid, request, profile):
+        return {'exists': sid in rows[profile], 'runtime_revision': 7, 'runtime_generation': 2}
+    async def rename(sid, body, request):
+        assert body.expected_revision == 7 and body.expected_generation == 2 and body.request_id
+        rows[body.profile][sid].update(body.model_dump(include={'title', 'archived', 'unread'}, exclude_none=True))
+        return {'ok': True}
+    async def delete(sid, request, profile, **identity):
+        assert identity['expected_revision'] == 7 and identity['request_id']
+        del rows[profile][sid]
+        return {'ok': True}
+    async def export(sid, profile):
+        return rows[profile][sid]
+    for name, value in [('get_session_mutation_snapshot', snapshot), ('rename_session_endpoint', rename), ('delete_session_endpoint', delete), ('export_session_endpoint', export)]:
+        monkeypatch.setattr(native, name, value)
+    app = FastAPI(); app.include_router(api.router)
+    client = TestClient(app)
+    for fields in ({'title':'Changed'}, {'unread':True}, {'unread':False}, {'archived':True}, {'archived':False}):
+        assert client.post('/sessions/same/action', json={'profile':'builder', **fields}).status_code == 200
+    assert rows['default']['same']['title'] == 'default'
+    assert client.get('/sessions/same/export', params={'profile':'builder'}).json()['title'] == 'Changed'
+    assert client.post('/sessions/same/action', json={'profile':'builder','delete':True,'unread':True}).status_code == 400
+    assert client.post('/sessions/same/action', json={'profile':'../default','delete':True}).status_code == 400
+    assert client.post('/sessions/same/action', json={'profile':'missing','delete':True}).status_code == 404
+    assert client.post('/sessions/same/action', json={'profile':'builder','delete':True}).status_code == 200
+    assert 'same' in rows['default'] and 'same' not in rows['builder']
+    assert client.post('/sessions/same/action', json={'profile':'builder','title':'x'}).status_code == 404

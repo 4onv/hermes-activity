@@ -6,7 +6,7 @@ import { join } from 'node:path'
 globalThis.activityHost = {state:{profile:'profile',focusedStoredSessionId:'focused',gatewayProfile:'gatewayProfile'}}
 const source = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
 const stub = x => `data:text/javascript,${encodeURIComponent(x)}`
-const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host=globalThis.activityHost, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>o.queryKey[0]==="hermes-activity"?(globalThis.activityKey=o.queryKey,globalThis.activityQuery||{isLoading:true}):(globalThis.activitySide?.[o.queryKey[0]]||{}), useValue=x=>x==="profile"?globalThis.activityProfile:x==="gatewayProfile"?globalThis.activityGatewayProfile:globalThis.activityFocused||null, CopyButton=()=>{}, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
+const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host=globalThis.activityHost, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>o.queryKey[0]==="hermes-activity"?(globalThis.activityKey=o.queryKey,globalThis.activityQuery||{isLoading:true}):(globalThis.activitySide?.[o.queryKey[0]]||{}), useValue=x=>x==="profile"?globalThis.activityProfile:x==="gatewayProfile"?globalThis.activityGatewayProfile:globalThis.activityFocused||null, CopyButton=()=>{}, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}, Dialog=()=>{}, DialogContent=()=>{}, DialogHeader=()=>{}, DialogTitle=()=>{}, DialogFooter=()=>{}, Input=()=>{}, Button=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
 const { default: plugin, activityHelpers: h } = await import(stub(code))
 globalThis.bundles = h.bundles
 // Every node of a rendered tree, with the plugin's own rows expanded.
@@ -219,7 +219,7 @@ test('thread menu and single click send the requested host options', async () =>
       const copy = nodes(tree).find(n=>n.type?.name === 'CopyButton')
       assert.deepEqual([copy.props.appearance,copy.props.iconClassName,copy.props.label,copy.props.text], ['context-menu-item','size-3.5 text-current',h.bundles[locale].copyId,'one'])
       assert.deepEqual(calls.splice(0), [
-        ['open','one',{profile:'writing',intent:'in-place'}],
+        ['open','one',{profile:'writing',intent:'sidebar'}],
         ['open','one',{profile:'writing',intent:'tab'}],
         ['open','one',{profile:'writing',intent:'window'}]
       ])
@@ -234,6 +234,29 @@ test('thread menu and single click send the requested host options', async () =>
     await byClass(mount().render(),'portal-session-row')[0].props.onClick()
     assert.deepEqual(calls, [['error','offline',h.bundles.fr.openError]])
   } finally { delete globalThis.activityT; delete globalThis.activityQuery; delete globalThis.activityGatewayProfile }
+})
+
+test('session operations carry the owner and refuse an unknown owner', async () => {
+  const calls = []
+  const ctx = {rest:async (path,options)=>{calls.push([path,options]);return {messages:[]}}}
+  const row = {id:'fake/id',profile:'writer'}
+  for (const fields of [{title:'Name'},{unread:true},{archived:true},{delete:true}]) await h.sessionAction(ctx,row,fields)
+  assert.deepEqual(calls.map(x=>x[1].body), [
+    {profile:'writer',title:'Name'}, {profile:'writer',unread:true}, {profile:'writer',archived:true}, {profile:'writer',delete:true}
+  ])
+  assert.ok(calls.every(x=>x[0] === '/sessions/fake%2Fid/action?profile=writer'))
+  await assert.rejects(h.sessionAction(ctx,{id:'x'},{delete:true}), /owner/)
+  Object.assign(globalThis.activityHost, {request:async (method,params)=>{calls.push([method,params]);return {stored_session_id:'branch'}},openSession:async (id,opts)=>calls.push([id,opts])})
+  await h.branch(row)
+  assert.equal(calls.at(-2)[0], 'session.branch_stored')
+  assert.equal(calls.at(-2)[1].profile, 'writer')
+  assert.equal(calls.at(-2)[1].parent_session_id, 'fake/id')
+  assert.deepEqual(calls.at(-1), ['branch',{profile:'writer'}])
+  let downloaded
+  globalThis.document = {createElement:()=>({click(){downloaded=this.download}})}
+  await h.exportChat(ctx,row)
+  assert.equal(calls.at(-1)[0], '/sessions/fake%2Fid/export?profile=writer')
+  assert.equal(downloaded,'session-fakeid.json')
 })
 
 test('a chat is created in the target profile, and in the project only when that profile has it', async () => {
