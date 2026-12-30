@@ -2,16 +2,15 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { load, stub } from './load.mjs'
 
-globalThis.activityHost = {state:{profile:'profile',focusedStoredSessionId:'focused',gatewayProfile:'gatewayProfile'}}
-const source = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
-const stub = x => `data:text/javascript,${encodeURIComponent(x)}`
-const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host=globalThis.activityHost, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>o.queryKey[0]==="hermes-activity"?(globalThis.activityKey=o.queryKey,globalThis.activityQuery||{isLoading:true}):(globalThis.activitySide?.[o.queryKey[0]]||{}), useValue=x=>x==="profile"?globalThis.activityProfile:x==="gatewayProfile"?globalThis.activityGatewayProfile:globalThis.activityFocused||null, CopyButton=()=>{}, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}, Dialog=()=>{}, DialogContent=()=>{}, DialogHeader=()=>{}, DialogTitle=()=>{}, DialogFooter=()=>{}, Input=()=>{}, Button=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
-const { default: plugin, activityHelpers: h } = await import(stub(code))
+globalThis.activityHost = {state:{profile:'profile',focusedStoredSessionId:'focused',gatewayProfile:'gatewayProfile',focusedSessionOwner:{get:()=>null},connectionId:{get:()=>'vm'}}}
+const { default: plugin, activityHelpers: h } = await load()
 globalThis.bundles = h.bundles
 // Every node of a rendered tree, with the plugin's own rows expanded.
-const nodes = n => Array.isArray(n) ? n.flatMap(nodes) : !n || typeof n !== 'object' ? [] : n.type?.name === 'Entry' ? nodes(n.type(n.props)) : [n, ...nodes(n.props?.children)]
-const text = n => Array.isArray(n) ? n.map(text).join('') : n && typeof n === 'object' ? text(n.type?.name === 'Entry' ? n.type(n.props) : n.props?.children) : typeof n === 'string' ? n : ''
+const own = ['Entry','ThreadMenu','Projects','Appearance']
+const nodes = n => Array.isArray(n) ? n.flatMap(nodes) : !n || typeof n !== 'object' ? [] : own.includes(n.type?.name) ? nodes(n.type(n.props)) : [n, ...nodes(n.props?.children)]
+const text = n => Array.isArray(n) ? n.map(text).join('') : n && typeof n === 'object' ? text(own.includes(n.type?.name) ? n.type(n.props) : n.props?.children) : typeof n === 'string' ? n : ''
 const byClass = (tree,name) => nodes(tree).filter(n => n.props?.className?.split(' ').includes(name))
 const item = (tree,label) => nodes(tree).find(n => n.props?.onSelect && text(n) === label)
 function mount(view={}) {
@@ -36,7 +35,7 @@ test('registers a fixed-header bottom pane and persists the view', () => {
   assert.equal(pane.data.maxHeight, undefined)
   assert.equal(pane.data.collapsible, true)
   const tree = pane.render().type({ctx})
-  assert.equal(tree.props.className, 'portal-sidebar hermes-activity')
+  assert.equal(tree.props.className, 'portal-sidebar activity-sidebar')
   const menu = tree.props.children[0].props.children[1]
   const trigger = menu.props.children[0].props.children
   let dispatched
@@ -83,12 +82,12 @@ test('a 404 names the profile and offers to include all profiles', () => {
       assert.equal(message()[1].props.children, label)
     }
     delete globalThis.activityT
-    assert.deepEqual(globalThis.activityKey, ['hermes-activity','builder'])
+    assert.deepEqual(globalThis.activityKey, ['activity-sidebar','builder'])
     message()[1].props.onClick()
     assert.equal(values.get('view').allProfiles, true)
     assert.deepEqual(values.get('view').status, ['done'])
     assert.match(message()[0], /not enabled in the default profile/)
-    assert.deepEqual(globalThis.activityKey, ['hermes-activity','all'])
+    assert.deepEqual(globalThis.activityKey, ['activity-sidebar','all'])
     assert.equal(message()[1].props.children, 'Retry')
     globalThis.activityQuery = {data:{conversations:[],errors:[],failed:[],now:3}}
     pane.render().type({ctx}).props.children[2].props.children[4].props.children[1].props.onClick()
@@ -111,7 +110,7 @@ test('header omits the summary while group count and host background remain', ()
     assert.equal(heading.props.children[0].props.children, 'Working')
     assert.equal(heading.props.children[2].props.children, '2')
     assert.match(tree.props.className, /\bportal-sidebar\b/)
-    assert.doesNotMatch(style.textContent.match(/\.hermes-activity \{[^}]+\}/)[0], /background/)
+    assert.doesNotMatch(style.textContent.match(/\.activity-sidebar \{[^}]+\}/)[0], /background/)
     assert.doesNotMatch(style.textContent, /prefers-reduced-motion/)
   } finally { delete globalThis.activityQuery }
 })
@@ -140,7 +139,7 @@ test('host tree adopts the new identity once, without overriding later moves', {
   let pane
   globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild(){}}, documentElement:{style:{removeProperty(){}}}}
   plugin.register({i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose(){}})
-  const old = 'hermes-activity:pane', id = `${plugin.id}:${pane.id}`
+  const old = 'activity-sidebar:pane', id = `${plugin.id}:${pane.id}`
   let tree = model.split('row', [model.split('column', [model.group([old], {minimized:true}), model.group(['sessions'], {id:'sessions'})]), model.group(['workspace'])])
   const adopt = tree => {
     if (model.allPaneIds(tree).includes(id)) return tree
@@ -199,64 +198,100 @@ const shop = {id:'s',name:'Shop',primary_path:'/w/shop'}
 const rows = [{id:'one',profile:'writing',project:'s',title:'One',model:'m',calls:1,tokens:5,state:'running',updated_at:2,delegations:[{id:'sub',kind:'subagent',title:'Sub',model:'m',calls:1,tokens:5,state:'done',updated_at:1}]},{id:'two',profile:'default',project:null,title:'Two',state:'done',updated_at:1}]
 const loaded = {data:{conversations:rows,projects:[shop],errors:[],failed:[],now:3}}
 
-test('thread menu and single click send the requested host options', async () => {
+// A Hermes host with two servers that both have a "writing" profile.
+function fakeHost(answer = () => ({})) {
   const calls = []
-  Object.assign(globalThis.activityHost, {openSession:async (id,options)=>calls.push(['open',id,options]), notifyError:(e,label)=>calls.push(['error',e.message,label])})
-  globalThis.activityQuery = loaded
-  globalThis.activityGatewayProfile = 'writing'
+  Object.assign(globalThis.activityHost, {
+    openSession:async (id,options)=>{calls.push(['open',id,options])},
+    notifyError:(e,label)=>calls.push(['error',e.message,label]), notify:n=>calls.push(['toast',n]),
+    sessions:{setColor:(id,color)=>calls.push(['color',id,color])},
+    profileRoutes:async()=>[{connectionId:'mac',targetProfile:'writing'},{connectionId:'vm',targetProfile:'default'},{connectionId:'vm',targetProfile:'writing'}],
+    requestProfile:async (route,method,params)=>{calls.push([method,route.connectionId ? `${route.connectionId}/${route.targetProfile}` : route,params]);return answer(method,params)}
+  })
+  return calls
+}
+const thread = {id:'one',profile:'writing',connection:'vm',project:'s',project_id:'s',title:'One',pinned:0,unread:0,revision:7,generation:2,state:'done',updated_at:2,delegations:[]}
+const render = (row={}) => { globalThis.activityQuery = {data:{...loaded.data,conversations:[{...thread,...row}]},refetch(){}}; return mount({open:{'status:done':true}}).render() }
+const settle = () => new Promise(r => setTimeout(r))
+
+test('a click opens like the original sidebar', async () => {
+  const calls = fakeHost()
   try {
-    for (const locale of ['en','fr']) {
-      globalThis.activityT = (k,...a) => {const v=h.bundles[locale][k];return typeof v === 'function' ? v(...a) : v}
-      const tree = mount({open:{'status:done':true}}).render()
-      const row = byClass(tree,'portal-session-row')[0]
-      await row.props.onClick()
-      for (const [label,icon] of [[h.bundles[locale].openTab,'browser'],[h.bundles[locale].newWindow,'link-external']]) {
-        const action = item(tree,label)
-        assert.equal(action.props.children[0].props.name,icon)
-        assert.equal(action.props.children[0].props.size,'0.875rem')
-        await action.props.onSelect()
-      }
-      const copy = nodes(tree).find(n=>n.type?.name === 'CopyButton')
-      assert.deepEqual([copy.props.appearance,copy.props.iconClassName,copy.props.label,copy.props.text], ['context-menu-item','size-3.5 text-current',h.bundles[locale].copyId,'one'])
-      assert.deepEqual(calls.splice(0), [
-        ['open','one',{profile:'writing',intent:'sidebar'}],
-        ['open','one',{profile:'writing',intent:'tab'}],
-        ['open','one',{profile:'writing',intent:'window'}]
-      ])
-      const other = byClass(tree,'portal-session-item')[1]
-      assert.equal(item(other,h.bundles[locale].newWindow),undefined)
-      await item(other,h.bundles[locale].openTab).props.onSelect()
-      assert.deepEqual(calls.splice(0), [['open','two',{profile:'default',intent:'tab'}]])
-    }
-    nodes(mount().render()).find(n=>n.type?.name === 'CopyButton').props.onCopyError(new Error('denied'))
-    assert.deepEqual(calls.splice(0), [['error','denied',h.bundles.fr.copyError]])
+    const click = byClass(render(),'portal-session-row')[0].props.onClick
+    for (const e of [{},{metaKey:true},{ctrlKey:true},{metaKey:true,shiftKey:true}]) await click(e)
+    assert.deepEqual(calls.splice(0), ['sidebar','tab','tab','window'].map(intent => ['open','one',{profile:'writing',intent}]))
     globalThis.activityHost.openSession = async()=>{throw new Error('offline')}
-    await byClass(mount().render(),'portal-session-row')[0].props.onClick()
-    assert.deepEqual(calls, [['error','offline',h.bundles.fr.openError]])
-  } finally { delete globalThis.activityT; delete globalThis.activityQuery; delete globalThis.activityGatewayProfile }
+    await click({})
+    assert.deepEqual(calls, [['error','offline',h.bundles.en.openError]])
+  } finally { delete globalThis.activityQuery }
 })
 
-test('session operations carry the owner and refuse an unknown owner', async () => {
-  const calls = []
-  const ctx = {rest:async (path,options)=>{calls.push([path,options]);return {messages:[]}}}
-  const row = {id:'fake/id',profile:'writer'}
-  for (const fields of [{title:'Name'},{unread:true},{archived:true},{delete:true}]) await h.sessionAction(ctx,row,fields)
-  assert.deepEqual(calls.map(x=>x[1].body), [
-    {profile:'writer',title:'Name'}, {profile:'writer',unread:true}, {profile:'writer',archived:true}, {profile:'writer',delete:true}
-  ])
-  assert.ok(calls.every(x=>x[0] === '/sessions/fake%2Fid/action?profile=writer'))
-  await assert.rejects(h.sessionAction(ctx,{id:'x'},{delete:true}), /owner/)
-  Object.assign(globalThis.activityHost, {request:async (method,params)=>{calls.push([method,params]);return {stored_session_id:'branch'}},openSession:async (id,opts)=>calls.push([id,opts])})
-  await h.branch(row)
-  assert.equal(calls.at(-2)[0], 'session.branch_stored')
-  assert.equal(calls.at(-2)[1].profile, 'writer')
-  assert.equal(calls.at(-2)[1].parent_session_id, 'fake/id')
-  assert.deepEqual(calls.at(-1), ['branch',{profile:'writer'}])
-  let downloaded
-  globalThis.document = {createElement:()=>({click(){downloaded=this.download}})}
-  await h.exportChat(ctx,row)
-  assert.equal(calls.at(-1)[0], '/sessions/fake%2Fid/export?profile=writer')
-  assert.equal(downloaded,'session-fakeid.json')
+test('the thread menu has the entries of the original one, in its order', () => {
+  fakeHost()
+  globalThis.activitySide = {'activity-sidebar-projects':{data:{projects:[shop,{id:'z',name:'Zoo'},{id:'old',name:'Old',archived:true}]}}}
+  const entries = tree => nodes(nodes(byClass(tree,'portal-session-item')[0]).find(n=>n.type?.name === 'ContextMenuContent')).flatMap(n => n.type?.name === 'ContextMenuSeparator' ? ['--'] : n.type?.name === 'CopyButton' ? [n.props.label] : ['ContextMenuItem','ContextMenuSubTrigger'].includes(n.type?.name) ? [text(n)] : [])
+  try {
+    assert.deepEqual(entries(render()), ['openInNewTab','newWindow','--','rename','pin','markUnread','menuAppearance','copyId','--','branchFrom','export','moveToProject','Shop','Zoo','Remove from project','--','archive','delete'])
+    assert.deepEqual(entries(render({pinned:1,unread:1})).slice(4,6), ['unpin','markRead'])
+    assert.ok(!entries(render({project:null,project_id:null})).includes('Remove from project'))
+    assert.equal(item(render(),'delete').props.variant, 'destructive')
+    globalThis.activityFocused = 'one'
+    assert.equal(nodes(render()).find(n=>n.props?.['aria-label'] === 'openInNewTabAlreadyOpen').props.disabled, true)
+  } finally { delete globalThis.activityQuery; delete globalThis.activitySide; delete globalThis.activityFocused }
+})
+
+test('each entry changes the thread on the server and profile that own it', async () => {
+  const calls = fakeHost(), acks = []
+  globalThis.activityAck = (...a) => acks.push(a)
+  globalThis.activitySide = {'activity-sidebar-projects':{data:{projects:[shop,{id:'z',name:'Zoo'}]}}}
+  const press = async (label,row) => { item(byClass(render(row),'portal-session-item'),label).props.onSelect(); await settle(); await settle(); return calls.splice(0) }
+  const sent = c => c.filter(x=>x[0] === 'session.mutate').map(([,to,{operation,payload,...p}]) => { assert.ok(p.request_id); assert.deepEqual([p.session_id,p.profile,p.expected_revision,p.expected_generation],['one','writing',7,2]); return [to,operation,payload] })
+  try {
+    assert.deepEqual(sent(await press('pin')), [['vm/writing','sidebar',{pinned:true}]])
+    assert.deepEqual(sent(await press('unpin',{pinned:1})), [['vm/writing','sidebar',{pinned:false}]])
+    assert.deepEqual(sent(await press('markUnread')), [['vm/writing','sidebar',{unread:true}]])
+    assert.deepEqual(acks, [])
+    assert.deepEqual(sent(await press('markRead',{unread:1})), [['vm/writing','sidebar',{unread:false}]])
+    assert.deepEqual(acks, [['one','writing','vm']])
+    const closed = [], tab = id => ({dataset:{paneTabId:`session-tile:${id}`},querySelector:()=>({click:()=>closed.push(id)})})
+    globalThis.location = {hash:'#/one?profile=writing'}
+    globalThis.activityHost.navigate = path => closed.push(path)
+    item(byClass(render(),'portal-session-item'),'archive').props.onSelect()
+    globalThis.document.querySelectorAll = () => [tab('two'),tab('one')]
+    await settle(); await settle()
+    const archived = calls.splice(0)
+    assert.deepEqual(closed, ['one','/'])
+    assert.deepEqual(archived.map(c=>c[0]), ['session.mutate','toast'])
+    assert.deepEqual(sent(archived), [['vm/writing','sidebar',{archived:true,pinned:false}]])
+    archived.find(c=>c[0] === 'toast')[1].action.onClick(); await settle()
+    assert.deepEqual(sent(calls.splice(0)), [['vm/writing','sidebar',{archived:false}]])
+    for (const [row,before] of [[{},{state:'assigned',project_id:'s'}],[{project_id:null},{state:'auto'}],[{project:null,project_id:''},{state:'detached'}]]) {
+      const moved = await press('Zoo',row)
+      assert.deepEqual(sent(moved), [['vm/writing','sidebar',{project_membership:{state:'assigned',project_id:'z'}}]])
+      moved.find(c=>c[0] === 'toast')[1].action.onClick(); await settle()
+      assert.deepEqual(sent(calls.splice(0)), [['vm/writing','sidebar',{project_membership:before}]])
+    }
+    assert.deepEqual(await press('Shop'), [])
+    nodes(render()).find(n=>n.type?.name === 'ColorSwatches').props.onChange('red')
+    assert.deepEqual(calls.splice(0), [['color','one','red']])
+    // Delete and Rename only open a dialog.
+    assert.deepEqual([await press('delete'),globalThis.activityState.kind], [[],'delete'])
+    assert.deepEqual([await press('rename'),globalThis.activityState.kind], [[],'rename'])
+  } finally { delete globalThis.activityQuery; delete globalThis.activitySide; delete globalThis.activityAck }
+})
+
+test('a change made elsewhere is retried once, any other refusal is reported', async () => {
+  let refusals = 1
+  const refuse = data => Object.assign(new Error('refused'),{data})
+  const calls = fakeHost((_,p) => { if (refusals-- > 0) throw refuse({revision:p.expected_revision+1,execution_generation:3}); return {} })
+  await h.change(thread,'sidebar',{title:'New'})
+  assert.deepEqual(calls.map(c=>[c[2].expected_revision,c[2].expected_generation]), [[7,2],[8,3]])
+  assert.notEqual(calls[0][2].request_id, calls[1][2].request_id)
+  refusals = 2; calls.length = 0
+  await assert.rejects(h.change(thread,'delete',{}), /refused/)
+  assert.equal(calls.length, 2)
+  fakeHost(() => { throw refuse({reason:'busy'}) })
+  await assert.rejects(h.change(thread,'delete',{}), /refused/)
 })
 
 test('a chat is created in the target profile, and in the project only when that profile has it', async () => {
@@ -287,9 +322,9 @@ test('the new chat line follows the open chat and groups other than status get a
     await byClass(byStatus,'portal-new-session-main')[0].props.onClick()
     assert.deepEqual(calls.splice(0), [['offline','Could not create the chat.']])
     globalThis.activityFocused = 'older'
-    globalThis.activitySide = {'hermes-activity-chat':{isLoading:true}}
+    globalThis.activitySide = {'activity-sidebar-chat':{isLoading:true}}
     assert.equal(line(mount().render()), 'New chat')
-    globalThis.activitySide = {'hermes-activity-chat':{data:{project:{id:'z',name:'Zoo'}}}}
+    globalThis.activitySide = {'activity-sidebar-chat':{data:{project:{id:'z',name:'Zoo'}}}}
     assert.equal(line(mount().render()), 'New chatZoo · writing')
     globalThis.activityProfile = 'default'; globalThis.activityFocused = null
     const none = mount().render()

@@ -8,7 +8,7 @@
 
 Activity is a sidebar pane for [Hermes Desktop](https://hermes-agent.nousresearch.com/docs), showing recent chats, subagents and Kanban cards by status.
 
-![version](https://img.shields.io/badge/version-0.4.2-ffe6cb?labelColor=041c1c)
+![version](https://img.shields.io/badge/version-0.5.0-ffe6cb?labelColor=041c1c)
 ![Hermes](https://img.shields.io/badge/Hermes-1.1.0%2B-ffe6cb?labelColor=041c1c)
 ![platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-ffe6cb?labelColor=041c1c)
 ![license](https://img.shields.io/badge/license-MIT-ffe6cb?labelColor=041c1c)
@@ -37,7 +37,7 @@ In Hermes Desktop, enable the Desktop half in **Plugins**. Activity appears in t
 
 Recent conversations are grouped as **Waiting for you**, **Working** and **Recently finished**. Each row can show the profile, status, age, model, turns and tokens.
 
-Click a conversation to focus it if already open, or open it in the last focused chat split where available. Right-click for opening in a tab or copying its ID; a new window is also available for the gateway's current profile. [Available actions and limitations](docs/details.md#conversations-and-view-settings).
+Click a conversation to open it in place of the current chat. Right-click for the same menu as in the Chats sidebar: open in a tab or window, rename, pin, mark as unread, color, branch, export, move to a project, archive or delete. [How each action works](docs/details.md#conversations-and-view-settings).
 
 <img src="docs/img/waiting-for-you.png" alt="Activity groups a conversation waiting for an answer above working conversations" width="100%">
 
@@ -60,7 +60,7 @@ Use **Filters** to group, sort and filter the list, show or hide detail lines, a
 ## Data and privacy
 
 - **Reads:** the active profile's session database; other profiles' session databases only with **Include all profiles** on. It also reads shared Kanban databases and the project database. These databases are opened read-only.
-- **Writes:** view preferences to Desktop plugin storage; a conversation ID to the clipboard when you choose Copy ID. Menu actions can rename, mark read/unread, archive, branch or permanently delete a session, or download its full JSON export.
+- **Writes:** view preferences to Desktop plugin storage. Menu actions you choose change the chat through Hermes: rename, pin, read state, color, project, archive, branch, and permanent deletion after confirmation. Copy ID writes to the clipboard; Export downloads the chat as JSON.
 - **Calls:** the connected Hermes server for live status, approvals, projects, chat creation and session actions; Desktop opens selected sessions. The plugin makes no third-party network calls.
 
 [Exactly what Activity reads and calls](docs/details.md#data-and-privacy), including how profile selection works.

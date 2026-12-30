@@ -1,4 +1,4 @@
-import { host, usePluginI18n, useQuery, useValue, CopyButton, RowButton, SidebarRowLead, Codicon, Tip, Skeleton, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuCheckboxItem, Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, Input, Button } from '@hermes/plugin-sdk'
+import { host, useI18n, usePluginI18n, useQuery, useValue, ackStoredSessionId, isSubmitEnter, randomUuid, PROFILE_SWATCHES, ColorSwatches, ConfirmDialog, CopyButton, RowButton, SidebarRowLead, Codicon, Tip, Skeleton, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuCheckboxItem, Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, Input, Button } from '@hermes/plugin-sdk'
 import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
@@ -7,12 +7,11 @@ const bundles = {
   fr: {locale:'fr-FR', activity:'Activité', unknownModel:'modèle inconnu', turnsMissing:'tours non mesurés', tokensMissing:'tokens non mesurés', turnCount:(n,c)=>`${n} ${c===1?'tour':'tours'}`, justNow:'à l’instant', minutesAgo:n=>`il y a ${n} min`, hoursAgo:n=>`il y a ${n} h`, waitingCount:n=>`${n} à toi`, workingCount:n=>`${n} au travail`, nothingRunning:'rien en cours', groupWaiting:'T’attend', groupRunning:'Au travail', groupDone:'Terminé récemment', noProject:'Sans projet', untitled:'Discussion sans titre', subagent:'sous-agent', model:'Modèle', notMeasured:'non mesuré', turnsTooltip:'Tours (appels au modèle)', delegations:(n,c)=>`${n} délégation${c===1?'':'s'}`, openError:'Impossible d’ouvrir cette conversation.', filters:'Filtres', grouping:'Regroupement', status:'Statut', project:'Projet', profile:'Profil', sort:'Tri', updated:'Mis à jour', created:'Créé', done:'Terminé', expandAll:'Tout déplier', collapseAll:'Tout replier', reset:'Réinitialiser', allProfiles:'Inclure tous les profils', updateError:'Mise à jour impossible · ', notLoaded:p=>`Activité n’est pas activé dans le profil ${p}. `, readError:'Impossible de lire l’activité. ', retry:'Réessayer', incomplete:x=>`Lecture incomplète : ${x}`, statusError:x=>`Impossible de savoir quelles conversations t’attendent (${x}).`, noFiltered:'Aucune conversation avec ces filtres. ', noRecent:'Aucune conversation depuis 24 heures.', showNext:'Afficher les suivantes', showMore:n=>`Afficher ${n} de plus`, state_question:'te pose une question', state_approval:'attend ton approbation', state_running:'au travail', state_done:'terminé', state_waiting:'à toi', state_blocked:'bloquée', state_review:'en relecture', state_ready:'à faire', state_todo:'à faire', state_scheduled:'mise de côté', state_triage:'à trier', cardDone:'terminée', newChat:'Nouvelle conversation', newChatIn:(p,a)=>`Nouvelle conversation dans ${p} · ${a}`, chooseTarget:'Choisir le projet et le profil', createError:'Impossible de créer la conversation.', projectMissing:(p,a)=>`${p} n’est pas disponible dans le profil ${a}. Choisis un autre projet ou un autre profil.`, show:'Afficher', statusLine:'Statut et ancienneté', modelLine:'Modèle et tokens'}
 }
 const english = (key,...args) => typeof bundles.en[key] === 'function' ? bundles.en[key](...args) : bundles.en[key] || key
-Object.assign(bundles.en, {openTab:'Open in new tab', newWindow:'New window', copyId:'Copy ID', copyError:'Could not copy the ID.'})
-Object.assign(bundles.fr, {openTab:'Ouvrir dans un nouvel onglet', newWindow:'Nouvelle fenêtre', copyId:'Copier l’identifiant', copyError:'Impossible de copier l’identifiant.'})
-Object.assign(bundles.en, {rename:'Rename…', renameTitle:'Rename chat', save:'Save', cancel:'Cancel', markUnread:'Mark as unread', markRead:'Mark as read', archive:'Archive', branch:'Branch', export:'Export', delete:'Delete', deleteTitle:'Delete chat?', deleteDesc:title=>`This will permanently delete “${title}”. This cannot be undone.`, actionError:'Could not update this conversation.', archived:'Chat archived', undo:'Undo', exported:'Chat exported'})
-Object.assign(bundles.fr, {rename:'Renommer', renameTitle:'Renommer la discussion', save:'Enregistrer', cancel:'Annuler', markUnread:'Marquer comme non lue', markRead:'Marquer comme lue', archive:'Archiver', branch:'Branche', export:'Exporter', delete:'Supprimer', deleteTitle:'Supprimer la discussion ?', deleteDesc:title=>`« ${title} » sera définitivement supprimée. Cette action est irréversible.`, actionError:'Impossible de modifier cette conversation.', archived:'Discussion archivée', undo:'Annuler', exported:'Discussion exportée'})
+// The thread menu speaks through Hermes' own translations; these are the labels Hermes only has in English.
+Object.assign(bundles.en, {projectsOf:p=>`${p} projects`, removeProject:'Remove from project', removedProject:'Removed from project.'})
+Object.assign(bundles.fr, {projectsOf:p=>`Projets de ${p}`, removeProject:'Retirer du projet', removedProject:'Retirée du projet.'})
 
-const ID = 'hermes-activity'
+const ID = 'activity-sidebar'
 const num = t => new Intl.NumberFormat(t('locale'), {notation:'compact', maximumFractionDigits:1})
 const key = r => `${r.profile}\u0000${r.id}`
 const waiting = s => s === 'question' || s === 'approval'
@@ -63,6 +62,8 @@ const timeout = promise => new Promise((resolve,reject) => {
 async function fetchActivity(ctx, allProfiles=false) {
   // Requests follow the open chat's profile; the opt-in read goes through the default profile, where the plugin may be the only copy.
   let data
+  // The server that answers: two servers can each have a profile of the same name.
+  const connection = host.state.focusedSessionOwner.get()?.connectionId || host.state.connectionId.get()
   try { data = await ctx.rest(allProfiles ? '/activity?profile=default&all_profiles=true' : '/activity') } catch (e) {
     // Returned, not thrown: an errored query with no data goes back to the loading state at every poll.
     if (e?.status === 404 || e?.statusCode === 404 || /\b404\b/.test(e?.message || '')) return {missing:true}
@@ -82,7 +83,7 @@ async function fetchActivity(ctx, allProfiles=false) {
       approvals[key(r)] = result.approvals.length ? 'approval' : 'question'
     } catch { approvals[key(r)] = 'question' }
   }))
-  return {...data, failed, conversations:data.conversations.map(r=>({...r,state:state(r,active,approvals)}))}
+  return {...data, failed, conversations:data.conversations.map(r=>({...r,connection,state:state(r,active,approvals),delegations:r.delegations.map(d=>({...d,connection}))}))}
 }
 function open(row, t, intent='sidebar') { return Promise.resolve().then(()=>host.openSession(row.id,{profile:row.profile,intent})).catch(e=>host.notifyError(e,t('openError'))) }
 async function createChat({project, profile}, name, t=english) {
@@ -125,37 +126,130 @@ function viewGroups(rows, view, projects=[], t=english) {
     return rank(a)-rank(b) || Math.max(...b.rows.map(r=>r.updated_at || 0))-Math.max(...a.rows.map(r=>r.updated_at || 0))
   })
 }
-async function sessionAction(ctx, row, fields) {
-  if (!row.id || !row.profile) throw new Error('Missing session owner')
-  return ctx.rest(`/sessions/${encodeURIComponent(row.id)}/action?profile=${encodeURIComponent(row.profile)}`, {method:'POST',body:{profile:row.profile,...fields}})
+// Every action goes to the server and profile that own the thread, never to the open chat's.
+async function call(row, method, params, timeoutMs) {
+  const routes = await host.profileRoutes(row.connection || undefined)
+  const route = routes.find(r => r.targetProfile === row.profile && (!row.connection || r.connectionId === row.connection))
+  // Without a route Desktop accepts the bare name only when a single server exists, and refuses otherwise.
+  return host.requestProfile(route || row.profile, method, {...params, session_id:row.id, profile:row.profile}, timeoutMs, {spawnPriority:'foreground'})
+}
+async function change(row, operation, payload) {
+  const send = (expected_revision, expected_generation) => call(row, 'session.mutate', {request_id:randomUuid(), expected_revision, expected_generation, operation, payload})
+  // The list can be 5 s old. A refusal changed nothing and names the current version.
+  try { return await send(row.revision, row.generation) } catch (e) {
+    if (typeof e?.data?.revision !== 'number') throw e
+    return send(e.data.revision, e.data.execution_generation)
+  }
+}
+// The gateway refuses these two on a chat it has never loaded; resuming the chat loads it.
+async function loaded(row, work) {
+  try { return await work() } catch (e) {
+    if (!['not_found','runtime_coordination_required'].includes(e?.data?.reason)) throw e
+    await call(row, 'session.resume', {omit_messages:true})
+    return work()
+  }
+}
+const inMain = row => location.hash.split('?')[0] === `#/${encodeURIComponent(row.id)}`
+// An archived or deleted chat leaves the screen, as from the original sidebar.
+function leave(row) {
+  // shortcut: the SDK cannot close a chat, so this presses the tab's own close button; switch when it can.
+  for (const tab of document.querySelectorAll('[data-pane-tab-id]')) if (tab.dataset.paneTabId === `session-tile:${row.id}`) tab.querySelector('button')?.click()
+  if (inMain(row)) host.navigate('/')
 }
 async function branch(row) {
-  if (!row.id || !row.profile) throw new Error('Missing session owner')
-  const result = await host.request('session.branch_stored',{profile:row.profile,parent_session_id:row.id,idempotency_key:crypto.randomUUID()})
-  await host.openSession(result.stored_session_id || result.session_id,{profile:row.profile})
+  const intent = inMain(row) ? 'in-place' : 'tab'
+  const {branched_session_id} = await loaded(row, () => change(row, 'branch', {}))
+  await host.openSession(branched_session_id, {profile:row.profile, intent})
 }
-async function exportChat(ctx,row) {
-  if (!row.id || !row.profile) throw new Error('Missing session owner')
-  const data = await ctx.rest(`/sessions/${encodeURIComponent(row.id)}/export?profile=${encodeURIComponent(row.profile)}`)
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
-  try { const a = document.createElement('a'); a.href=url; a.download=`session-${row.id.replace(/[^a-zA-Z0-9_-]/g,'').slice(0,40) || 'export'}.json`; a.click() } finally { URL.revokeObjectURL(url) }
+async function exportChat(row) {
+  const {content} = await loaded(row, () => call(row, 'session.export', {format:'json'}, 60000))
+  const part = (value, length) => (value || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,length)
+  const url = URL.createObjectURL(new Blob([content],{type:'application/json'}))
+  const a = document.createElement('a')
+  a.href = url; a.download = `${part(row.title,48) || 'session'}-${part(row.id,8)}.json`; a.click()
+  URL.revokeObjectURL(url)
 }
-export const activityHelpers = { state, group, model, usage, filterRows, sortRows, viewGroups, viewValue, fetchActivity, createChat, sessionAction, branch, exportChat, age, bundles }
+export const activityHelpers = { state, group, model, usage, filterRows, sortRows, viewGroups, viewValue, fetchActivity, createChat, change, branch, exportChat, age, bundles }
 const dot = s => waiting(s) || s === 'waiting' ? 'size-1.5 rounded-full bg-ds-warning' : s === 'running' ? 'size-1.5 rounded-full bg-(--ui-accent)' : s === 'blocked' ? 'size-1.5 rounded-full activity-blocked' : 'size-1 rounded-full bg-(--ui-text-quaternary)'
-function Entry({row, now, focused, show, ctx, refresh, delegation=false}) {
-  const t = usePluginI18n(ID)
-  const gatewayProfile = useValue(host.state.gatewayProfile)
-  const [expanded, setExpanded] = useState(false)
-  const [dialog, setDialog] = useState(null)
-  const [value, setValue] = useState(row.title || '')
-  const [busy, setBusy] = useState(false)
-  const run = async action => { try { await action(); await refresh?.() } catch (e) { host.notifyError(e,t('actionError')) } }
-  const mutate = fields => sessionAction(ctx,row,fields)
+function Appearance({row}) {
+  const {t} = useI18n()
+  const [color,setColor] = useState(() => { try { return JSON.parse(localStorage.getItem('hermes.desktop.sessionColors'))[row.id] ?? null } catch { return null } })
+  // shortcut: the SDK writes colors but does not read them, so the current one comes from Desktop's own key; switch when the SDK reads it.
+  return jsx(ColorSwatches,{clearLabel:t.sidebar.projects.noColor,swatches:PROFILE_SWATCHES,value:color,onChange:c=>{host.sessions.setColor(row.id,c);setColor(c)}})
+}
+const action = (icon, label, onSelect, props) => jsxs(ContextMenuItem,{onSelect,...props,children:[jsx(Codicon,{name:icon,size:'0.875rem'}),jsx('span',{children:label})]})
+function Projects({row, run}) {
+  const {t:app} = useI18n(), t = usePluginI18n(ID)
+  const known = useQuery({queryKey:['activity-sidebar-projects',row.profile], queryFn:()=>host.request('projects.list',{profile:row.profile})})
+  const projects = (known.data?.projects || []).filter(p=>!p.archived)
+  const move = (membership, message) => run(async () => {
+    await change(row,'sidebar',{project_membership:membership})
+    const before = row.project_id == null ? {state:'auto'} : row.project_id ? {state:'assigned',project_id:row.project_id} : {state:'detached'}
+    host.notify({kind:'success',message,durationMs:4000,action:{label:app.notifications.actions.undoArchive,onClick:()=>run(()=>change(row,'sidebar',{project_membership:before}),app.sidebar.projects.moveFailed)}})
+  }, app.sidebar.projects.moveFailed)
+  if (known.isLoading) return [0,1,2].map(i=>jsx(Skeleton,{className:'mx-2 my-2 h-3 w-32'},i))
+  return [
+    jsx('div',{className:'portal-project-submenu-heading',children:t('projectsOf',row.profile)},'heading'),
+    known.isError ? jsx(ContextMenuItem,{disabled:true,children:app.sidebar.projects.moveFailed},'error') : !projects.length && jsx(ContextMenuItem,{disabled:true,children:app.sidebar.projects.moveNoProjects},'none'),
+    ...projects.map(p=>jsxs(ContextMenuItem,{onSelect:()=>p.id !== row.project && move({state:'assigned',project_id:p.id},app.sidebar.projects.movedTo(p.name)),children:[jsx(Codicon,{name:p.icon || 'folder',size:'0.875rem',style:p.color ? {color:p.color} : undefined}),jsx('span',{className:'truncate',children:p.name}),p.id === row.project && jsx(Codicon,{className:'ml-auto',name:'check',size:'0.75rem'})]},p.id)),
+    // A delegation's project is not known (undefined), so it keeps the choice.
+    row.project !== null && jsx(ContextMenuItem,{onSelect:()=>move({state:'detached'},t('removedProject')),children:[jsx(Codicon,{name:'close',size:'0.875rem'},'icon'),jsx('span',{children:t('removeProject')},'label')]},'remove')
+  ]
+}
+// The order, icons and separators of Desktop's own thread menu (session-actions-menu.tsx).
+function ThreadMenu({row, focused, ask, refresh}) {
+  const {t:app} = useI18n(), t = usePluginI18n(ID), r = app.sidebar.row
+  const run = async (work, failed) => { try { await work(); await refresh() } catch (e) { host.notifyError(e,failed) } }
+  const isOpen = focused === row.id
+  const submenu = (icon, label, className, children) => jsxs(ContextMenuSub,{children:[jsxs(ContextMenuSubTrigger,{children:[jsx(Codicon,{name:icon,size:'0.875rem'}),jsx('span',{children:label})]}),jsx(ContextMenuSubContent,{className,children})]})
+  const archive = () => run(async () => {
+    await change(row,'sidebar',{archived:true,pinned:false})
+    leave(row)
+    // Leaving the main chat clears the notifications: Undo is offered once that is done.
+    await refresh()
+    host.notify({kind:'success',message:app.desktop.archived,durationMs:5000,action:{label:app.notifications.actions.undoArchive,onClick:()=>run(()=>change(row,'sidebar',{archived:false}),app.desktop.unarchiveFailed)}})
+  }, app.desktop.archiveFailed)
+  return [
+    isOpen ? jsxs(ContextMenuItem,{disabled:true,'aria-label':r.openInNewTabAlreadyOpen,children:[jsx(Codicon,{name:'browser',size:'0.875rem'},'icon'),jsx('span',{className:'whitespace-nowrap',children:r.openInNewTab},'label'),jsx('span',{className:'ms-auto shrink-0 ps-4 whitespace-nowrap text-(--ui-text-tertiary)',children:r.alreadyOpen},'hint')]},'tab') : action('browser',r.openInNewTab,()=>open(row,t,'tab')),
+    action('link-external',r.newWindow,()=>open(row,t,'window')),
+    jsx(ContextMenuSeparator,{}),
+    action('edit',r.rename,()=>ask({kind:'rename',row})),
+    action('pin',row.pinned ? r.unpin : r.pin,()=>run(()=>change(row,'sidebar',{pinned:!row.pinned}),row.pinned ? r.unpin : r.pin)),
+    action(row.unread ? 'mail-read' : 'mail',row.unread ? r.markRead : r.markUnread,()=>run(async()=>{ if (row.unread) ackStoredSessionId(row.id,row.profile,row.connection || undefined); await change(row,'sidebar',{unread:!row.unread}) },r.unreadFailed)),
+    submenu('symbol-color',app.sidebar.projects.menuAppearance,'p-2',jsx(Appearance,{row})),
+    jsx(CopyButton,{appearance:'context-menu-item',errorMessage:r.copyIdFailed,iconClassName:'size-3.5 text-current',label:r.copyId,onCopyError:e=>host.notifyError(e,r.copyIdFailed),text:row.id}),
+    jsx(ContextMenuSeparator,{}),
+    action('repo-forked',r.branchFrom,()=>run(()=>branch(row),app.desktop.branchFailed)),
+    action('cloud-download',r.export,()=>run(async()=>{ await exportChat(row); host.notify({kind:'success',message:app.desktop.sessionExported,durationMs:2000}) },app.desktop.sessionExportFailed)),
+    submenu('folder',app.sidebar.projects.moveToProject,undefined,jsx(Projects,{row,run})),
+    jsx(ContextMenuSeparator,{}),
+    action('archive',r.archive,archive),
+    action('trash',app.common.delete,()=>ask({kind:'delete',row}),{variant:'destructive',className:'text-destructive focus:text-destructive'})
+  ]
+}
+function Rename({row, close, refresh}) {
+  const {t:app} = useI18n(), r = app.sidebar.row
+  const [value,setValue] = useState(row.title || '')
+  const [busy,setBusy] = useState(false)
   const submit = async () => {
     if (busy) return
+    if (value.trim() === (row.title || '').trim()) return close()
     setBusy(true)
-    try { await mutate(dialog === 'delete' ? {delete:true} : {title:value.trim()}); setDialog(null); await refresh?.() } catch (e) { host.notifyError(e,t('actionError')) } finally { setBusy(false) }
+    try { await change(row,'sidebar',{title:value.trim()}); host.notify({kind:'success',message:r.renamed,durationMs:2000}); close(); await refresh() } catch (e) { host.notifyError(e,r.renameFailed) } finally { setBusy(false) }
   }
+  return jsx(Dialog,{open:true,onOpenChange:o=>!o && close(),children:jsxs(DialogContent,{className:'max-w-md',children:[
+    jsx(DialogHeader,{children:jsx(DialogTitle,{children:r.renameTitle})}),
+    jsx(Input,{'aria-label':r.renameTitle,autoFocus:true,disabled:busy,placeholder:r.untitledPlaceholder,value,onFocus:e=>e.target.select(),onChange:e=>setValue(e.target.value),onKeyDown:e=>{ if (isSubmitEnter(e)) { e.preventDefault(); submit() } }}),
+    jsxs(DialogFooter,{children:[jsx(Button,{type:'button',variant:'ghost',disabled:busy,onClick:close,children:app.common.cancel}),jsx(Button,{type:'button',disabled:busy,onClick:submit,children:app.common.save})]})
+  ]})})
+}
+function Delete({row, close, refresh}) {
+  const {t:app} = useI18n(), r = app.sidebar.row
+  return jsx(ConfirmDialog,{open:true,destructive:true,title:r.deleteTitle,description:r.deleteDesc(row.title || r.untitledPlaceholder),confirmLabel:app.common.delete,busyLabel:r.deleting,doneLabel:r.deleted,onClose:close,onConfirm:async()=>{ await change(row,'delete',{}); leave(row); refresh() }})
+}
+function Entry({row, now, focused, show, ask, refresh, delegation=false}) {
+  const t = usePluginI18n(ID)
+  const [expanded, setExpanded] = useState(false)
   const isCard = delegation && row.kind === 'card'
   const text = t((isCard && row.state === 'done') ? 'cardDone' : `state_${row.state}`)
   const title = row.title || t('untitled')
@@ -165,23 +259,9 @@ function Entry({row, now, focused, show, ctx, refresh, delegation=false}) {
   const point = jsx('span',{className:dot(row.state),'aria-hidden':true})
   const content = [jsx(SidebarRowLead,{children:show.status ? point : jsx(Tip,{label:stateLabel,children:jsx('span',{className:'activity-state',role:'img','aria-label':stateLabel,children:point})})}),jsxs('span',{className:'lines',children:[jsx('span',{className:'portal-session-title',title,children:title}),show.status && jsx('span',{className:'meta',children:second}),show.model && (!delegation || row.model) && jsxs('span',{className:'meta metrics',children:[metric('chip',t('model'),row.model ? model(row.model,t) : t('notMeasured')),' · ',metric('comment-discussion',t('turnsTooltip'),row.calls == null ? t('notMeasured') : num(t).format(row.calls)),' · ',row.tokens == null || (row.calls > 0 && !row.tokens) ? t('tokensMissing') : `${num(t).format(row.tokens)}\u00a0tokens`]})]})]
   const ds = row.delegations || []
-  const button = jsxs(RowButton,{className:'portal-session-row','aria-current':focused === row.id ? 'page' : undefined,onClick:()=>open(row,t),children:content})
-  const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:button}),jsxs(ContextMenuContent,{children:[
-    jsxs(ContextMenuItem,{onSelect:()=>open(row,t,'tab'),children:[jsx(Codicon,{name:'browser',size:'0.875rem'}),jsx('span',{children:t('openTab')})]}),
-    // shortcut: the SDK drops the owner route for window opens, omit other profiles until it forwards it.
-    row.profile && row.profile === gatewayProfile && jsxs(ContextMenuItem,{onSelect:()=>open(row,t,'window'),children:[jsx(Codicon,{name:'link-external',size:'0.875rem'}),jsx('span',{children:t('newWindow')})]}),
-    jsx(ContextMenuSeparator,{}),
-    jsxs(ContextMenuItem,{onSelect:()=>{setValue(row.title || '');setDialog('rename')},children:[jsx(Codicon,{name:'edit'}),t('rename')]}),
-    row.unread != null && jsxs(ContextMenuItem,{onSelect:()=>run(()=>mutate({unread:!row.unread})),children:[jsx(Codicon,{name:row.unread?'mail-read':'mail'}),t(row.unread?'markRead':'markUnread')]}),
-    jsx(CopyButton,{appearance:'context-menu-item',errorMessage:t('copyError'),iconClassName:'size-3.5 text-current',label:t('copyId'),onCopyError:e=>host.notifyError(e,t('copyError')),text:row.id}),
-    jsx(ContextMenuSeparator,{}),
-    jsxs(ContextMenuItem,{onSelect:()=>run(()=>branch(row)),children:[jsx(Codicon,{name:'repo-forked'}),t('branch')]}),
-    jsxs(ContextMenuItem,{onSelect:()=>run(async()=>{await exportChat(ctx,row);host.notify({kind:'success',message:t('exported')})}),children:[jsx(Codicon,{name:'cloud-download'}),t('export')]}),
-    jsx(ContextMenuSeparator,{}),
-    jsxs(ContextMenuItem,{onSelect:()=>run(async()=>{await mutate({archived:true});host.notify({kind:'success',message:t('archived'),durationMs:4000,action:{label:t('undo'),onClick:()=>run(()=>mutate({archived:false}))}})}),children:[jsx(Codicon,{name:'archive'}),t('archive')]}),
-    jsxs(ContextMenuItem,{className:'text-destructive focus:text-destructive',onSelect:()=>setDialog('delete'),children:[jsx(Codicon,{name:'trash'}),t('delete')]})
-  ]})]})
-  return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? menu : jsxs('div',{className:'portal-session-row',children:content})}),jsx(Dialog,{open:!!dialog,onOpenChange:o=>!o && !busy && setDialog(null),children:jsxs(DialogContent,{children:[jsx(DialogHeader,{children:jsx(DialogTitle,{children:t(dialog === 'delete' ? 'deleteTitle':'renameTitle')})}),dialog === 'delete' ? jsx('p',{children:t('deleteDesc',title)}) : jsx(Input,{'aria-label':t('renameTitle'),autoFocus:true,value,onChange:e=>setValue(e.target.value),onKeyDown:e=>{if(e.key==='Enter'){e.preventDefault();submit()}}}),jsxs(DialogFooter,{children:[jsx(Button,{variant:'ghost',disabled:busy,onClick:()=>setDialog(null),children:t('cancel')}),jsx(Button,{variant:dialog === 'delete' ? 'destructive' : 'default',disabled:busy,onClick:submit,children:t(dialog === 'delete' ? 'delete':'save')})]})]})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${t('delegations',num(t).format(ds.length),ds.length)} · ${summary(ds,t)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,show,ctx,refresh,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
+  const button = jsxs(RowButton,{className:'portal-session-row','aria-current':focused === row.id ? 'page' : undefined,onClick:e=>open(row,t,!(e.metaKey || e.ctrlKey) ? 'sidebar' : e.shiftKey ? 'window' : 'tab'),children:content})
+  const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:button}),jsx(ContextMenuContent,{className:'w-max min-w-40',children:jsx(ThreadMenu,{row,focused,ask,refresh})})]})
+  return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? menu : jsxs('div',{className:'portal-session-row',children:content})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${t('delegations',num(t).format(ds.length),ds.length)} · ${summary(ds,t)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,show,ask,refresh,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
 }
 function ActivityTitle() {
   const t = usePluginI18n(ID)
@@ -193,8 +273,10 @@ function Pane({ctx}) {
   const profile = useValue(host.state.profile)
   const [view,setView] = useState(()=>viewValue(ctx.storage.get('view',defaults)))
   const [limits,setLimits] = useState({})
+  // Held here, not in the row: a row that changes group is rebuilt and would close its own dialog.
+  const [dialog,setDialog] = useState(null)
   const focused = useValue(host.state.focusedStoredSessionId)
-  const query = useQuery({queryKey:['hermes-activity',view.allProfiles ? 'all' : profile], queryFn:()=>fetchActivity(ctx,view.allProfiles), refetchInterval:5000})
+  const query = useQuery({queryKey:['activity-sidebar',view.allProfiles ? 'all' : profile], queryFn:()=>fetchActivity(ctx,view.allProfiles), refetchInterval:5000})
   const missing = query.data?.missing, data = missing ? undefined : query.data, rows = data?.conversations || []
   const groups = viewGroups(rows,view,data?.projects || [],t)
   const at = focused || `draft:${profile}`, row = rows.find(r=>r.id === focused)
@@ -202,10 +284,10 @@ function Pane({ctx}) {
   useEffect(()=>setPick(p=>p?.at === at ? p : null),[at])
   const picked = pick?.at === at ? pick : null
   // Chats outside the list: older than 24 hours, or without a first message.
-  const chat = useQuery({queryKey:['hermes-activity-chat',profile,focused], queryFn:()=>host.request('session.info',{session_id:focused,profile}), enabled:!!focused && !row && !picked && !query.isLoading, retry:3})
+  const chat = useQuery({queryKey:['activity-sidebar-chat',profile,focused], queryFn:()=>host.request('session.info',{session_id:focused,profile}), enabled:!!focused && !row && !picked && !query.isLoading, retry:3})
   const target = picked || {profile, project:(row ? row.project : focused && chat.data?.project?.id) || ''}
-  const known = useQuery({queryKey:['hermes-activity-projects',target.profile], queryFn:()=>host.request('projects.list',{profile:target.profile}), refetchInterval:60000})
-  const agents = useQuery({queryKey:['hermes-activity-profiles'], queryFn:()=>host.profiles.list(), refetchInterval:60000})
+  const known = useQuery({queryKey:['activity-sidebar-projects',target.profile], queryFn:()=>host.request('projects.list',{profile:target.profile}), refetchInterval:60000})
+  const agents = useQuery({queryKey:['activity-sidebar-profiles'], queryFn:()=>host.profiles.list(), refetchInterval:60000})
   const available = (known.data?.projects || []).filter(p=>!p.archived)
   const projectName = id => id ? [...available,...(data?.projects || []),chat.data?.project,picked?.named].find(p=>p?.id === id)?.name || id : t('noProject')
   const targetReady = !(focused && !row && !picked && (query.isLoading || chat.isLoading)) && (!target.project || projectName(target.project) !== target.project || !known.isLoading)
@@ -242,38 +324,38 @@ function Pane({ctx}) {
     const label = t('newChatIn',view.grouping === 'project' ? g.label : projectName(to.project),to.profile)
     return jsx(Tip,{label,children:jsx('button',{type:'button',className:'portal-section-action','aria-label':label,'aria-busy':creating === g.id,onClick:()=>(view.grouping === 'project' || targetReady) && create(to,g.id),children:jsx(Codicon,{name:creating === g.id ? 'loading' : 'add',spinning:creating === g.id})})})
   }
-  return jsxs('div',{className:'portal-sidebar hermes-activity',children:[jsxs('div',{className:'activity-head',children:[jsx('div',{className:'portal-sidebar-brand',children:jsx('div',{className:'portal-sidebar-wordmark',children:t('activity')})}),menu]}),newChat,jsxs('div',{className:'activity-scroll',children:[
+  return jsxs('div',{className:'portal-sidebar activity-sidebar',children:[jsxs('div',{className:'activity-head',children:[jsx('div',{className:'portal-sidebar-brand',children:jsx('div',{className:'portal-sidebar-wordmark',children:t('activity')})}),menu]}),newChat,jsxs('div',{className:'activity-scroll',children:[
     query.isLoading && !query.data && [0,1,2].map(i=>jsxs('div',{className:'placeholder',children:[jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'})]},i)),
     (missing || query.isError) && jsxs('div',{className:'message',children:[missing ? t('notLoaded',view.allProfiles ? 'default' : profile || 'default') : data ? t('updateError') : t('readError'),missing && !view.allProfiles ? jsx('button',{type:'button',onClick:()=>save({...view,allProfiles:true,profile:[]}),children:t('allProfiles')}) : jsx('button',{type:'button',onClick:()=>query.refetch(),children:t('retry')})]}),
     data && data.errors.length > 0 && jsx('div',{className:'message',children:t('incomplete',data.errors.join(', '))}),
     data && data.failed.length > 0 && jsx('div',{className:'message',children:t('statusError',data.failed.join(', '))}),
     data && !groups.length && jsxs('div',{className:'message',children:[hasFilters ? t('noFiltered') : t('noRecent'),!!hasFilters && jsx('button',{type:'button',onClick:reset,children:t('reset')})]}),
-    groups.map(g=>{const opened=isOpen(g.id), cap=view.grouping === 'status' ? (g.id==='status:done' ? (limits[g.id] || 50) : Infinity) : (limits[g.id] || 5);let done=0;const visible=g.rows.filter(r=>bucket(r)!=='done' || ++done<=cap), remaining=done-Math.min(done,cap);return jsxs('section',{children:[jsxs('div',{className:'portal-section-header',children:[jsxs('button',{type:'button',className:'portal-section-title','aria-expanded':opened,onClick:()=>change('open',{...view.open,[g.id]:!opened}),children:[jsx('span',{className:'portal-section-label',children:g.label}),jsx(Codicon,{name:'chevron-down',className:'portal-section-chevron'}),jsx('span',{className:'portal-section-count',children:`${num(t).format(g.rows.length)}${g.id==='status:done' && data?.truncated ? '+' : ''}`})]}),view.grouping !== 'status' && plus(g)]}),opened && visible.map(r=>jsx(Entry,{row:r,now:data.now,focused,show:view.show,ctx,refresh:query.refetch},key(r))),opened && remaining>0 && jsx('button',{type:'button',className:'more',onClick:()=>setLimits({...limits,[g.id]:cap+(view.grouping==='status'?50:5)}),children:view.grouping==='status' ? t('showNext') : t('showMore',num(t).format(remaining))})]},g.id)})
-  ]})]})
+    groups.map(g=>{const opened=isOpen(g.id), cap=view.grouping === 'status' ? (g.id==='status:done' ? (limits[g.id] || 50) : Infinity) : (limits[g.id] || 5);let done=0;const visible=g.rows.filter(r=>bucket(r)!=='done' || ++done<=cap), remaining=done-Math.min(done,cap);return jsxs('section',{children:[jsxs('div',{className:'portal-section-header',children:[jsxs('button',{type:'button',className:'portal-section-title','aria-expanded':opened,onClick:()=>change('open',{...view.open,[g.id]:!opened}),children:[jsx('span',{className:'portal-section-label',children:g.label}),jsx(Codicon,{name:'chevron-down',className:'portal-section-chevron'}),jsx('span',{className:'portal-section-count',children:`${num(t).format(g.rows.length)}${g.id==='status:done' && data?.truncated ? '+' : ''}`})]}),view.grouping !== 'status' && plus(g)]}),opened && visible.map(r=>jsx(Entry,{row:r,now:data.now,focused,show:view.show,ask:setDialog,refresh:query.refetch},key(r))),opened && remaining>0 && jsx('button',{type:'button',className:'more',onClick:()=>setLimits({...limits,[g.id]:cap+(view.grouping==='status'?50:5)}),children:view.grouping==='status' ? t('showNext') : t('showMore',num(t).format(remaining))})]},g.id)})
+  ]}),dialog && jsx(dialog.kind === 'delete' ? Delete : Rename,{row:dialog.row,close:()=>setDialog(null),refresh:query.refetch})]})
 }
 const css = `
-.hermes-activity {display:flex;flex-direction:column;color:var(--ui-text-primary)}
-.hermes-activity .activity-head {display:flex;flex:none;justify-content:space-between;gap:var(--portal-sidebar-action-gap, 8px);padding:8px var(--portal-sidebar-head-end, 16px)}
-.hermes-activity .portal-new-session {margin:0 var(--portal-sidebar-gutter, 16px) 4px}
-.hermes-activity .portal-new-session > button,.hermes-activity .portal-section-action {display:flex;align-items:center;cursor:pointer}
-.hermes-activity .portal-new-session-main {padding-block:6px;text-align:start}
-.hermes-activity .portal-section-action {justify-content:center;flex:none}
-.hermes-activity :is(.portal-new-session > button,.portal-section-action):focus-visible {outline:2px solid var(--ui-accent);outline-offset:-2px}
-.hermes-activity .activity-state {display:grid;place-items:center;width:100%;height:100%}
-.hermes-activity .portal-session-row:not(:has(.meta)) {align-items:center;min-height:0}
-.hermes-activity .activity-scroll {min-height:0;overflow-y:auto;padding:0 var(--portal-sidebar-gutter, 16px)}
-.hermes-activity .portal-session-row {height:auto;padding-block:5px;align-items:flex-start}
-.hermes-activity .lines {display:flex;flex:1;min-width:0;flex-direction:column}
-.hermes-activity .portal-session-title,.hermes-activity .meta {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hermes-activity .meta,.hermes-activity .message,.hermes-activity .more {color:var(--portal-sidebar-meta, var(--ui-text-tertiary));font-size:var(--portal-type-meta-size, 12px)}
-.hermes-activity .meta.metrics {white-space:normal}
-.hermes-activity .metric {display:inline-flex;align-items:center;gap:3px}
-.hermes-activity .metric svg {width:12px;height:12px}
-.hermes-activity .activity-blocked {background:var(--ui-red, var(--ui-accent))}
-.hermes-activity .sub {margin-left:18px;border-left:1px solid var(--ui-stroke-tertiary)}
-.hermes-activity .more,.hermes-activity .message {padding:6px}
-.hermes-activity .message button {text-decoration:underline}
-.hermes-activity .placeholder {padding:6px}.hermes-activity .skeleton {height:10px;margin:4px 0;width:75%}
+.activity-sidebar {display:flex;flex-direction:column;color:var(--ui-text-primary)}
+.activity-sidebar .activity-head {display:flex;flex:none;justify-content:space-between;gap:var(--portal-sidebar-action-gap, 8px);padding:8px var(--portal-sidebar-head-end, 16px)}
+.activity-sidebar .portal-new-session {margin:0 var(--portal-sidebar-gutter, 16px) 4px}
+.activity-sidebar .portal-new-session > button,.activity-sidebar .portal-section-action {display:flex;align-items:center;cursor:pointer}
+.activity-sidebar .portal-new-session-main {padding-block:6px;text-align:start}
+.activity-sidebar .portal-section-action {justify-content:center;flex:none}
+.activity-sidebar :is(.portal-new-session > button,.portal-section-action):focus-visible {outline:2px solid var(--ui-accent);outline-offset:-2px}
+.activity-sidebar .activity-state {display:grid;place-items:center;width:100%;height:100%}
+.activity-sidebar .portal-session-row:not(:has(.meta)) {align-items:center;min-height:0}
+.activity-sidebar .activity-scroll {min-height:0;overflow-y:auto;padding:0 var(--portal-sidebar-gutter, 16px)}
+.activity-sidebar .portal-session-row {height:auto;padding-block:5px;align-items:flex-start}
+.activity-sidebar .lines {display:flex;flex:1;min-width:0;flex-direction:column}
+.activity-sidebar .portal-session-title,.activity-sidebar .meta {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.activity-sidebar .meta,.activity-sidebar .message,.activity-sidebar .more {color:var(--portal-sidebar-meta, var(--ui-text-tertiary));font-size:var(--portal-type-meta-size, 12px)}
+.activity-sidebar .meta.metrics {white-space:normal}
+.activity-sidebar .metric {display:inline-flex;align-items:center;gap:3px}
+.activity-sidebar .metric svg {width:12px;height:12px}
+.activity-sidebar .activity-blocked {background:var(--ui-red, var(--ui-accent))}
+.activity-sidebar .sub {margin-left:18px;border-left:1px solid var(--ui-stroke-tertiary)}
+.activity-sidebar .more,.activity-sidebar .message {padding:6px}
+.activity-sidebar .message button {text-decoration:underline}
+.activity-sidebar .placeholder {padding:6px}.activity-sidebar .skeleton {height:10px;margin:4px 0;width:75%}
 `
 export default {id:ID,name:'Activity',register(ctx) {
   ctx.i18n.register(bundles)

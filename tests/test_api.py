@@ -16,7 +16,7 @@ def db(path, schema):
     return conn
 
 
-SESSIONS = '''CREATE TABLE sessions (id TEXT, source TEXT, model TEXT, parent_session_id TEXT, started_at REAL, ended_at REAL, title TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, api_call_count INTEGER, last_activity_at REAL, turn_started_at REAL, archived INTEGER, hidden INTEGER, cwd TEXT, project_id TEXT);
+SESSIONS = '''CREATE TABLE sessions (id TEXT, source TEXT, model TEXT, parent_session_id TEXT, started_at REAL, ended_at REAL, title TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, api_call_count INTEGER, last_activity_at REAL, turn_started_at REAL, archived INTEGER, hidden INTEGER, cwd TEXT, project_id TEXT, pinned INTEGER NOT NULL DEFAULT 0, last_read_at REAL, runtime_revision INTEGER NOT NULL DEFAULT 7, runtime_generation INTEGER NOT NULL DEFAULT 2);
 CREATE INDEX idx_sessions_effective_activity ON sessions(COALESCE(last_activity_at, started_at));
 CREATE INDEX idx_sessions_parent ON sessions(parent_session_id);'''
 BOARDS = '''CREATE TABLE tasks (id TEXT, title TEXT, assignee TEXT, status TEXT, created_at REAL, started_at REAL, completed_at REAL, session_id TEXT, block_kind TEXT);
@@ -27,7 +27,7 @@ CREATE TABLE task_events (id INTEGER, task_id TEXT, kind TEXT, payload TEXT, cre
 def session(conn, ident, **kw):
     row = dict(id=ident, source='cli', model='anthropic/claude-test', parent_session_id=None, started_at=NOW-100, ended_at=None, title=ident, input_tokens=1, output_tokens=2, cache_read_tokens=3, cache_write_tokens=4, api_call_count=1, last_activity_at=NOW-100, turn_started_at=None, archived=0, hidden=0, cwd=None, project_id=None)
     row.update(kw)
-    conn.execute('INSERT INTO sessions VALUES (' + ','.join('?' for _ in row) + ')', list(row.values()))
+    conn.execute('INSERT INTO sessions(' + ','.join(row) + ') VALUES (' + ','.join('?' for _ in row) + ')', list(row.values()))
 
 
 def load(monkeypatch, root):
@@ -123,6 +123,7 @@ def test_project_resolution_and_broken_database(tmp_path, monkeypatch):
     session(conn, 'workspace', cwd='/workspace/task')
     session(conn, 'folder', cwd='/repo/sub/child')
     session(conn, 'none', cwd='/repository')
+    session(conn, 'detached', cwd='/repo/sub', project_id='')
     conn.commit(); conn.close()
     board = db(tmp_path/'kanban/boards/other/kanban.db', BOARDS)
     board.execute('ALTER TABLE tasks ADD COLUMN workspace_path TEXT')
@@ -136,7 +137,7 @@ def test_project_resolution_and_broken_database(tmp_path, monkeypatch):
     api = load(monkeypatch, tmp_path)
     result = api.activity()
     rows = {r['id']:r for r in result['conversations']}
-    assert {k:r['project'] for k,r in rows.items()} == {'explicit':'direct','workspace':'task','folder':'narrow','none':None}
+    assert {k:r['project'] for k,r in rows.items()} == {'explicit':'direct','workspace':'task','folder':'narrow','none':None,'detached':None}
     assert rows['explicit']['created_at'] == NOW-100 and 'cwd' not in rows['explicit']
     assert {p['id']:p['name'] for p in result['projects']} == {'direct':'Direct','task':'Tâche','narrow':'Précis'}
     (tmp_path/'projects.db').write_text('broken')
@@ -155,52 +156,12 @@ def test_active_profile_isolation_and_explicit_opt_in(tmp_path, monkeypatch):
     assert [r['id'] for r in api.activity()['conversations']] == ['builder-session']
 
 
-def test_activity_exposes_persisted_read_state(tmp_path, monkeypatch):
+def test_rows_carry_what_the_thread_menu_needs(tmp_path, monkeypatch):
     conn = db(tmp_path/'state.db', SESSIONS)
-    conn.execute('ALTER TABLE sessions ADD COLUMN last_read_at REAL')
     for ident, watermark in [('unread', 0), ('read', NOW), ('untracked', None)]:
-        conn.execute('''INSERT INTO sessions(id,source,started_at,last_activity_at,api_call_count,last_read_at)
-                        VALUES (?, 'cli', ?, ?, 1, ?)''', (ident, NOW-100, NOW-20, watermark))
+        session(conn, ident, last_read_at=watermark, pinned=int(ident == 'read'))
     conn.commit(); conn.close()
-    rows = load(monkeypatch, tmp_path).activity()['conversations']
-    assert {r['id']: r['unread'] for r in rows} == {'unread': True, 'read': False, 'untracked': False}
-
-
-def test_session_actions_route_only_to_the_explicit_owner(tmp_path, monkeypatch):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    import hermes_cli.web_routers.sessions as native
-
-    for profile in ('default', 'builder'):
-        path = tmp_path/'state.db' if profile == 'default' else tmp_path/'profiles'/profile/'state.db'
-        conn = db(path, SESSIONS)
-        session(conn, 'same')
-        conn.commit(); conn.close()
-    api = load(monkeypatch, tmp_path)
-    rows = {p: {'same': {'title': p, 'archived': False, 'unread': False}} for p in ('default', 'builder')}
-    async def snapshot(sid, request, profile):
-        return {'exists': sid in rows[profile], 'runtime_revision': 7, 'runtime_generation': 2}
-    async def rename(sid, body, request):
-        assert body.expected_revision == 7 and body.expected_generation == 2 and body.request_id
-        rows[body.profile][sid].update(body.model_dump(include={'title', 'archived', 'unread'}, exclude_none=True))
-        return {'ok': True}
-    async def delete(sid, request, profile, **identity):
-        assert identity['expected_revision'] == 7 and identity['request_id']
-        del rows[profile][sid]
-        return {'ok': True}
-    async def export(sid, profile):
-        return rows[profile][sid]
-    for name, value in [('get_session_mutation_snapshot', snapshot), ('rename_session_endpoint', rename), ('delete_session_endpoint', delete), ('export_session_endpoint', export)]:
-        monkeypatch.setattr(native, name, value)
-    app = FastAPI(); app.include_router(api.router)
-    client = TestClient(app)
-    for fields in ({'title':'Changed'}, {'unread':True}, {'unread':False}, {'archived':True}, {'archived':False}):
-        assert client.post('/sessions/same/action', json={'profile':'builder', **fields}).status_code == 200
-    assert rows['default']['same']['title'] == 'default'
-    assert client.get('/sessions/same/export', params={'profile':'builder'}).json()['title'] == 'Changed'
-    assert client.post('/sessions/same/action', json={'profile':'builder','delete':True,'unread':True}).status_code == 400
-    assert client.post('/sessions/same/action', json={'profile':'../default','delete':True}).status_code == 400
-    assert client.post('/sessions/same/action', json={'profile':'missing','delete':True}).status_code == 404
-    assert client.post('/sessions/same/action', json={'profile':'builder','delete':True}).status_code == 200
-    assert 'same' in rows['default'] and 'same' not in rows['builder']
-    assert client.post('/sessions/same/action', json={'profile':'builder','title':'x'}).status_code == 404
+    rows = {r['id']: r for r in load(monkeypatch, tmp_path).activity()['conversations']}
+    assert {k: r['unread'] for k, r in rows.items()} == {'unread': 1, 'read': 0, 'untracked': 0}
+    assert {k: r['pinned'] for k, r in rows.items()} == {'unread': 0, 'read': 1, 'untracked': 0}
+    assert {(r['revision'], r['generation']) for r in rows.values()} == {(7, 2)}
