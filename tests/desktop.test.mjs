@@ -175,6 +175,38 @@ test('states use live status, preserving fallback on failure', () => {
   assert.equal(h.state({...row,running:false}, {}, {}), 'done')
 })
 
+test('answer, running, blocked and finished states follow priority', () => {
+  const row = {id:'x',profile:'p',unread:1,delegations:[{state:'blocked'}]}
+  assert.equal(h.state(row,{},{}),'blocked')
+  assert.equal(h.state({...row,running:true},{},{}),'running')
+  assert.equal(h.state({...row,running:true,question:true},{},{}),'question')
+  assert.equal(h.state({...row,delegations:[{state:'waiting'},{state:'running'}]},{},{}),'question')
+  assert.equal(h.state({...row,delegations:[]},{},{}),'unread')
+  assert.equal(h.state({...row,unread:0,delegations:[]},{},{}),'done')
+})
+
+test('delegation priority, five-state summary and title emphasis agree', async () => {
+  const parent = {id:'p',profile:'p',running:false,updated_at:3,delegations:[
+    {kind:'card',state:'waiting',question:true,updated_at:5},
+    {kind:'subagent',state:'running',question:true,updated_at:4},
+    {kind:'card',state:'running',updated_at:3.5},
+    {kind:'card',state:'blocked',updated_at:3},
+    {kind:'subagent',state:'done',unread:1,updated_at:2},
+    {kind:'subagent',state:'done',updated_at:1}]}
+  const [row] = (await h.fetchActivity({rest:async()=>({conversations:[parent]})})).conversations
+  assert.equal(row.state,'question')
+  assert.deepEqual(row.delegations.map(d=>d.state),['waiting','question','running','blocked','unread','done'])
+  const tree = render({...row,id:'one',profile:'writing'})
+  assert.match(text(byClass(tree,'more')[0]), /2 waiting for you.*1 working.*1 blocked.*1 finished, unread.*1 finished, read/)
+  for (const [state,unread,cls] of [['running',0,''],['blocked',0,''],['done',0,'activity-read-title'],['running',1,'activity-unread-title']]) {
+    const title = byClass(render({state,unread}),'portal-session-title')[0].props.className
+    assert.equal(title.includes('activity-read-title'),cls==='activity-read-title')
+    assert.equal(title.includes('activity-unread-title'),cls==='activity-unread-title')
+  }
+  assert.equal(h.viewGroups([{id:'x',profile:'p',state:'done',updated_at:1}],h.viewValue({}))[0].label,'Finished, read')
+  delete globalThis.activityQuery
+})
+
 test('idle conversations stay working while a delegation runs, with waiting taking priority', async () => {
   const parent = {id:'parent',profile:'p',running:true,updated_at:3,delegations:[{kind:'card',card:'job',state:'running',updated_at:2}]}
   const other = {id:'other',profile:'p',running:false,updated_at:4,delegations:[]}
@@ -256,6 +288,17 @@ test('a click opens like the original sidebar', async () => {
     await click({})
     assert.deepEqual(calls, [['error','offline',h.bundles.en.openError]])
   } finally { delete globalThis.activityQuery }
+})
+
+test('opening an unread conversation marks it read', async () => {
+  const calls = fakeHost(), acks = []
+  globalThis.activityAck = (...args) => acks.push(args)
+  try {
+    await byClass(render({unread:1}),'portal-session-row')[0].props.onClick({})
+    assert.deepEqual(calls.map(c=>c[0]), ['open','session.mutate'])
+    assert.deepEqual(calls[1][2].payload, {unread:false})
+    assert.deepEqual(acks, [['one','writing','vm']])
+  } finally { delete globalThis.activityAck; delete globalThis.activityQuery }
 })
 
 test('the thread menu has the entries of the original one, in its order', () => {
@@ -342,8 +385,8 @@ test('archive and delete leave tabs untouched and colors are never guessed', asy
 test('release versions agree', async () => {
   const yaml = await readFile(new URL('../plugin.yaml', import.meta.url), 'utf8')
   const manifest = JSON.parse(await readFile(new URL('../dashboard/manifest.json', import.meta.url), 'utf8'))
-  assert.match(yaml, /^version: 0\.5\.2$/m)
-  assert.equal(manifest.version, '0.5.2')
+  assert.match(yaml, /^version: 0\.6\.0$/m)
+  assert.equal(manifest.version, '0.6.0')
 })
 
 test('a change made elsewhere is retried once, any other refusal is reported', async () => {
@@ -408,7 +451,7 @@ test('each detail line hides on its own, everywhere, and reset brings both back'
       const metas = all.filter(n => n.props?.className === 'meta' && / · (Just now|\d)/.test(text(n)))
       assert.equal(metas.length, status ? 2 : 0)
       assert.equal(byClass(tree,'metrics').length, model ? 2 : 0)
-      assert.deepEqual(byClass(tree,'activity-state').map(n=>n.props['aria-label']), status ? [] : ['Working','Finished'])
+      assert.deepEqual(byClass(tree,'activity-state').map(n=>n.props['aria-label']), ['Working','Finished, read'])
       const reset = item(tree,'Reset')
       assert.equal(!!reset, !(status && model))
       reset?.props.onSelect()

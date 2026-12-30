@@ -8,7 +8,7 @@
 
 Activity is a sidebar pane for [Hermes Desktop](https://hermes-agent.nousresearch.com/docs), showing recent chats, subagents and Kanban cards by status.
 
-![version](https://img.shields.io/badge/version-0.5.2-ffe6cb?labelColor=041c1c)
+![version](https://img.shields.io/badge/version-0.6.0-ffe6cb?labelColor=041c1c)
 ![Hermes](https://img.shields.io/badge/Hermes-1.1.0%2B-ffe6cb?labelColor=041c1c)
 ![platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-ffe6cb?labelColor=041c1c)
 ![license](https://img.shields.io/badge/license-MIT-ffe6cb?labelColor=041c1c)
@@ -37,7 +37,7 @@ In Hermes Desktop, enable the Desktop half in **Plugins**. Activity appears in t
 
 ### See what needs your attention
 
-Recent conversations are grouped as **Waiting for you**, **Working** and **Recently finished**. Each row can show the profile, status, age, model, turns and tokens.
+Conversations show whether they need an answer, are working, blocked, finished unread or finished read. Icons and tooltips distinguish the five states; unread titles are bold and finished read titles are dimmed. Choose grouping, sorting and filters to organize the list.
 
 Click a conversation to open it in place of the current chat. Right-click for the same menu as in the Chats sidebar: open in a tab or window, rename, pin, mark as unread, color, branch, export, move to a project, archive or delete. Archived or deleted chats remain open in their tabs, and Appearance does not mark the current color. [How each action works](docs/details.md#conversations-and-view-settings).
 
@@ -61,8 +61,8 @@ Use **Filters** to group, sort and filter the list, show or hide detail lines, a
 
 ## Data and privacy
 
-- **Reads:** the active profile's session database; other profiles' session databases only with **Include all profiles** on. It also reads shared Kanban databases and the project database. These databases are opened read-only.
-- **Writes:** view preferences to Desktop plugin storage. Menu actions can change chats through Hermes; Appearance sets a color through the Desktop SDK. Copy ID writes to the clipboard; Export downloads the chat as JSON.
+- **Reads:** the active profile's session database, including latest user or assistant message content to detect questions; other profiles' session databases only with **Include all profiles** on. It also reads shared Kanban databases and the project database. These databases are opened read-only.
+- **Writes:** view preferences to Desktop plugin storage. Opening an unread chat requests a read-state mutation through Hermes; menu actions can also change chats. Appearance sets a color through the Desktop SDK. Copy ID writes to the clipboard; Export downloads the chat as JSON.
 - **Calls:** Hermes for live status, approvals, projects, chat creation and session actions; Desktop opens selected sessions. Some calls identify a profile without explicitly identifying its server; see [action routing](docs/details.md#conversations-and-view-settings). The plugin makes no third-party network calls.
 
 [Exactly what Activity reads and calls](docs/details.md#data-and-privacy), including how profile selection works.

@@ -10,6 +10,8 @@ const english = (key,...args) => typeof bundles.en[key] === 'function' ? bundles
 // The thread menu speaks through Hermes' own translations; these are the labels Hermes only has in English.
 Object.assign(bundles.en, {projectsOf:p=>`${p} projects`, removeProject:'Remove from project', removedProject:'Removed from project.'})
 Object.assign(bundles.fr, {projectsOf:p=>`Projets de ${p}`, removeProject:'Retirer du projet', removedProject:'Retirée du projet.'})
+Object.assign(bundles.en, {groupBlocked:'Blocked', groupUnread:'Finished, unread', groupDone:'Finished, read', state_unread:'finished, unread', state_done:'finished, read', blockedCount:n=>`${n} blocked`, unreadCount:n=>`${n} finished, unread`, readCount:n=>`${n} finished, read`})
+Object.assign(bundles.fr, {groupBlocked:'Bloquées', groupUnread:'Finies, non lues', groupDone:'Finies, lues', state_unread:'finie, non lue', state_done:'finie, lue', blockedCount:n=>`${n} bloquées`, unreadCount:n=>`${n} finies, non lues`, readCount:n=>`${n} finies, lues`})
 
 const ID = 'activity-sidebar'
 const num = t => new Intl.NumberFormat(t('locale'), {notation:'compact', maximumFractionDigits:1})
@@ -18,10 +20,12 @@ const waiting = s => s === 'question' || s === 'approval'
 function state(row, active, approvals) {
   const live = active[row.profile]?.[row.id]
   if (live === 'waiting') return approvals[key(row)] || 'question'
+  if (row.question || row.delegations?.some(d => d.question || d.state === 'waiting' || waiting(d.state))) return 'question'
   if (row.delegations?.some(d => d.state === 'running')) return 'running'
   if (live === 'working' || live === 'starting') return 'running'
-  if (live === 'idle') return 'done'
-  return row.running ? 'running' : 'done'
+  if (live !== 'idle' && row.running) return 'running'
+  if (row.delegations?.some(d => d.state === 'blocked')) return 'blocked'
+  return row.unread ? 'unread' : 'done'
 }
 function group(rows) {
   const byKey = new Map(rows.map(r => [key(r), r]))
@@ -42,7 +46,7 @@ function group(rows) {
   for (const [child, parent] of candidates) if (candidates.has(parent)) parentOf.delete(child)
   const top = rows.filter(r => !parentOf.has(key(r))).map(r => ({...r, delegations:(r.delegations || []).filter(d => !d.id || !byKey.has(key(d)) || parentOf.get(key(d)) === key(r))}))
   const sorted = predicate => top.filter(predicate).sort((a,b) => b.updated_at-a.updated_at)
-  return { waiting:sorted(r=>waiting(r.state)), running:sorted(r=>r.state==='running'), done:sorted(r=>r.state==='done') }
+  return { waiting:sorted(r=>waiting(r.state)), running:sorted(r=>r.state==='running'), blocked:sorted(r=>r.state==='blocked'), unread:sorted(r=>r.state==='unread'), done:sorted(r=>r.state==='done') }
 }
 const model = (value, t=english) => value ? value.split('/').pop().replace(/^claude-/, '').replace(/\[[^\]]*\]$/, '') : t('unknownModel')
 const usage = (r, t=english) => `${r.calls == null ? t('turnsMissing') : t('turnCount', num(t).format(r.calls), r.calls)} · ${r.tokens == null || (r.calls > 0 && !r.tokens) ? t('tokensMissing') : `${num(t).format(r.tokens)} tokens`}`
@@ -52,9 +56,7 @@ function age(t, now, tr) {
   return minutes < 1 ? tr('justNow') : minutes < 60 ? tr('minutesAgo', num(tr).format(minutes)) : tr('hoursAgo', num(tr).format(Math.floor(minutes/60)))
 }
 function summary(rows, t) {
-  const w = rows.filter(x => waiting(x.state) || x.state === 'waiting').length
-  const r = rows.filter(x => x.state === 'running').length
-  return [w && t('waitingCount', num(t).format(w)), r && t('workingCount', num(t).format(r))].filter(Boolean).join(' · ') || t('nothingRunning')
+  return ranks.map((id,i)=>{const count=rows.filter(row=>bucket(row)===id).length; return count && t(['waitingCount','workingCount','blockedCount','unreadCount','readCount'][i],num(t).format(count))}).filter(Boolean).join(' · ') || t('nothingRunning')
 }
 const timeout = promise => new Promise((resolve,reject) => {
   const timer = setTimeout(() => reject(new Error('timeout')), 4000)
@@ -84,9 +86,9 @@ async function fetchActivity(ctx, allProfiles=false) {
       approvals[key(r)] = result.approvals.length ? 'approval' : 'question'
     } catch { approvals[key(r)] = 'question' }
   }))
-  return {...data, failed, conversations:data.conversations.map(r=>({...r,connection,state:state(r,active,approvals),delegations:r.delegations.map(d=>({...d,connection}))}))}
+  return {...data, failed, conversations:data.conversations.map(r=>({...r,connection,state:state(r,active,approvals),delegations:r.delegations.map(d=>({...d,connection,state:d.state === 'waiting' ? 'waiting' : d.question ? 'question' : d.state === 'done' && d.unread ? 'unread' : d.state})).sort((a,b)=>ranks.indexOf(bucket(a))-ranks.indexOf(bucket(b)) || b.updated_at-a.updated_at)}))}
 }
-function open(row, t, intent='sidebar') { return Promise.resolve().then(()=>host.openSession(row.id,{profile:row.profile,intent})).catch(e=>host.notifyError(e,t('openError'))) }
+function open(row, t, intent='sidebar') { return Promise.resolve().then(async()=>{ await host.openSession(row.id,{profile:row.profile,intent}); if (row.unread) { await change(row,'sidebar',{unread:false}); ackStoredSessionId(row.id,row.profile,row.connection || undefined) } }).catch(e=>host.notifyError(e,t('openError'))) }
 async function createChat({project, profile}, name, t=english) {
   if (!project) { await host.newChat(profile); return null }
   const {projects} = await host.request('projects.list', {profile})
@@ -103,7 +105,8 @@ function viewValue(value) {
   const v = value && typeof value === 'object' ? value : {}
   return {grouping:['status','project','profile'].includes(v.grouping) ? v.grouping : 'status', sort:['updated','created','tokens'].includes(v.sort) ? v.sort : 'updated', status:Array.isArray(v.status) ? v.status : [], project:Array.isArray(v.project) ? v.project : [], profile:Array.isArray(v.profile) ? v.profile : [], show:{status:v.show?.status !== false, model:v.show?.model !== false}, allProfiles:v.allProfiles === true, open:v.open && typeof v.open === 'object' ? v.open : {}}
 }
-const bucket = r => waiting(r.state) ? 'waiting' : r.state === 'running' ? 'running' : 'done'
+const bucket = r => waiting(r.state) || r.state === 'waiting' ? 'waiting' : ['running','blocked','unread'].includes(r.state) ? r.state : 'done'
+const ranks = ['waiting','running','blocked','unread','done']
 function filterRows(rows, view) {
   return rows.filter(r => (!view.status.length || view.status.includes(bucket(r))) && (!view.project.length || view.project.includes(r.project || '')) && (!view.profile.length || view.profile.includes(r.profile)))
 }
@@ -113,8 +116,8 @@ function sortRows(rows, sort) {
 }
 function viewGroups(rows, view, projects=[], t=english) {
   const absorbed = group(filterRows(rows,view))
-  const top = [...absorbed.waiting,...absorbed.running,...absorbed.done]
-  if (view.grouping === 'status') return [['waiting',t('groupWaiting')],['running',t('groupRunning')],['done',t('groupDone')]].map(([id,label])=>({id:`status:${id}`,label,rows:sortRows(top.filter(r=>bucket(r)===id),view.sort)})).filter(g=>g.rows.length)
+  const top = ranks.flatMap(id=>absorbed[id])
+  if (view.grouping === 'status') return [['waiting',t('groupWaiting')],['running',t('groupRunning')],['blocked',t('groupBlocked')],['unread',t('groupUnread')],['done',t('groupDone')]].map(([id,label])=>({id:`status:${id}`,label,rows:sortRows(top.filter(r=>bucket(r)===id),view.sort)})).filter(g=>g.rows.length)
   const names = Object.fromEntries(projects.map(p=>[p.id,p.name]))
   const groups = new Map()
   for (const r of top) {
@@ -122,8 +125,8 @@ function viewGroups(rows, view, projects=[], t=english) {
     if (!groups.has(value)) groups.set(value,[])
     groups.get(value).push(r)
   }
-  return [...groups].map(([value,items])=>({id:`${view.grouping}:${value}`,label:view.grouping === 'project' ? (value ? names[value] || value : t('noProject')) : value,rows:sortRows(items,view.sort).sort((a,b)=>['waiting','running','done'].indexOf(bucket(a))-['waiting','running','done'].indexOf(bucket(b)))})).sort((a,b)=> {
-    const rank = g => Math.min(...g.rows.map(r=>['waiting','running','done'].indexOf(bucket(r))))
+  return [...groups].map(([value,items])=>({id:`${view.grouping}:${value}`,label:view.grouping === 'project' ? (value ? names[value] || value : t('noProject')) : value,rows:sortRows(items,view.sort).sort((a,b)=>ranks.indexOf(bucket(a))-ranks.indexOf(bucket(b)))})).sort((a,b)=> {
+    const rank = g => Math.min(...g.rows.map(r=>ranks.indexOf(bucket(r))))
     return rank(a)-rank(b) || Math.max(...b.rows.map(r=>r.updated_at || 0))-Math.max(...a.rows.map(r=>r.updated_at || 0))
   })
 }
@@ -165,7 +168,7 @@ async function exportChat(row) {
   URL.revokeObjectURL(url)
 }
 export const activityHelpers = { state, group, model, usage, filterRows, sortRows, viewGroups, viewValue, fetchActivity, createChat, change, branch, exportChat, age, bundles }
-const dot = s => waiting(s) || s === 'waiting' ? 'size-1.5 rounded-full bg-ds-warning' : s === 'running' ? 'size-1.5 rounded-full bg-(--ui-accent)' : s === 'blocked' ? 'size-1.5 rounded-full activity-blocked' : 'size-1 rounded-full bg-(--ui-text-quaternary)'
+const icon = s => waiting(s) || s === 'waiting' ? 'question' : s === 'running' ? 'loading' : s === 'blocked' ? 'warning' : s === 'unread' ? 'circle-filled' : 'check'
 function Appearance({row}) {
   const {t} = useI18n()
   // shortcut: the SDK cannot read the current color; show it when a reader is available.
@@ -248,8 +251,8 @@ function Entry({row, now, focused, show, ask, refresh, delegation=false}) {
   const second = `${delegation && !isCard ? t('subagent') : row.profile || 'default'} · ${text || row.state} · ${age(row.updated_at,now,t)}`
   const metric = (name,label,value) => jsxs('span',{className:'metric',children:[jsx(Tip,{label,children:jsx('span',{'aria-label':label,role:'img',children:jsx(Codicon,{name})})}),value]})
   const stateLabel = (text || row.state).replace(/^./, c => c.toUpperCase())
-  const point = jsx('span',{className:dot(row.state),'aria-hidden':true})
-  const content = [jsx(SidebarRowLead,{children:show.status ? point : jsx(Tip,{label:stateLabel,children:jsx('span',{className:'activity-state',role:'img','aria-label':stateLabel,children:point})})}),jsxs('span',{className:'lines',children:[jsx('span',{className:'portal-session-title',title,children:title}),show.status && jsx('span',{className:'meta',children:second}),show.model && (!delegation || row.model) && jsxs('span',{className:'meta metrics',children:[metric('chip',t('model'),row.model ? model(row.model,t) : t('notMeasured')),' · ',metric('comment-discussion',t('turnsTooltip'),row.calls == null ? t('notMeasured') : num(t).format(row.calls)),' · ',row.tokens == null || (row.calls > 0 && !row.tokens) ? t('tokensMissing') : `${num(t).format(row.tokens)}\u00a0tokens`]})]})]
+  const point = jsx(Codicon,{name:icon(row.state),className:row.state === 'running' ? 'activity-spin' : undefined,'aria-hidden':true})
+  const content = [jsx(SidebarRowLead,{children:jsx(Tip,{label:stateLabel,children:jsx('span',{className:`activity-state activity-${bucket(row)}`,role:'img','aria-label':stateLabel,children:point})})}),jsxs('span',{className:'lines',children:[jsx('span',{className:`portal-session-title ${row.unread ? 'activity-unread-title' : row.state === 'done' ? 'activity-read-title' : ''}`,title,children:title}),show.status && jsx('span',{className:'meta',children:second}),show.model && (!delegation || row.model) && jsxs('span',{className:'meta metrics',children:[metric('chip',t('model'),row.model ? model(row.model,t) : t('notMeasured')),' · ',metric('comment-discussion',t('turnsTooltip'),row.calls == null ? t('notMeasured') : num(t).format(row.calls)),' · ',row.tokens == null || (row.calls > 0 && !row.tokens) ? t('tokensMissing') : `${num(t).format(row.tokens)}\u00a0tokens`]})]})]
   const ds = row.delegations || []
   const button = jsxs(RowButton,{className:'portal-session-row','aria-current':focused === row.id ? 'page' : undefined,onClick:e=>open(row,t,!(e.metaKey || e.ctrlKey) ? 'sidebar' : e.shiftKey ? 'window' : 'tab'),children:content})
   const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:button}),jsx(ContextMenuContent,{className:'w-max min-w-40',children:jsx(ThreadMenu,{row,focused,ask,refresh})})]})
@@ -305,7 +308,7 @@ function Pane({ctx}) {
   const submenu = (label,field,options,multi=false) => jsxs(ContextMenuSub,{children:[jsx(ContextMenuSubTrigger,{children:field === 'grouping' ? `${label} · ${options.find(x=>x[0]===view[field])?.[1]}` : label}),jsx(ContextMenuSubContent,{children:options.map(([id,text])=>jsx(ContextMenuCheckboxItem,{checked:multi ? view[field].includes(id) : view[field]===id,onSelect:e=>{e.preventDefault();choose(field,id,multi)},children:text},id))})]},field)
   const projectOptions = (data?.projects || []).map(p=>[p.id,p.name]).concat([['',t('noProject')]])
   const profiles = [...new Set(rows.map(r=>r.profile))].sort().map(p=>[p,p])
-  const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:jsx('button',{type:'button',className:'portal-sidebar-search-toggle','aria-label':t('filters'),'data-active':customized ? 'true' : undefined,onClick:openMenu,children:jsx(Codicon,{name:'list-filter'})})}),jsxs(ContextMenuContent,{children:[submenu(t('grouping'),'grouping',[['status',t('status')],['project',t('project')],['profile',t('profile')]]),submenu(t('sort'),'sort',[['updated',t('updated')],['created',t('created')],['tokens','Tokens']]),jsx(ContextMenuSeparator,{}),jsx('div',{className:'px-2 py-1 text-xs text-(--ui-text-tertiary)',children:t('show')}),...[['status','statusLine'],['model','modelLine']].map(([id,label])=>jsx(ContextMenuCheckboxItem,{checked:view.show[id],onSelect:e=>{e.preventDefault();change('show',{...view.show,[id]:!view.show[id]})},children:t(label)},id)),jsx(ContextMenuSeparator,{}),jsx('div',{className:'px-2 py-1 text-xs text-(--ui-text-tertiary)',children:t('filters')}),submenu(t('status'),'status',[['waiting',t('groupWaiting')],['running',t('groupRunning')],['done',t('done')]],true),submenu(t('project'),'project',projectOptions,true),submenu(t('profile'),'profile',profiles,true),jsx(ContextMenuCheckboxItem,{checked:view.allProfiles,onSelect:e=>{e.preventDefault();save({...view,allProfiles:!view.allProfiles,profile:[]})},children:t('allProfiles')}),jsx(ContextMenuSeparator,{}),jsx(ContextMenuItem,{onSelect:()=>change('open',{...view.open,...Object.fromEntries(groups.map(g=>[g.id,allClosed]))}),children:allClosed ? t('expandAll') : t('collapseAll')}),!!customized && jsx(ContextMenuItem,{onSelect:reset,children:t('reset')})]})]})
+  const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:jsx('button',{type:'button',className:'portal-sidebar-search-toggle','aria-label':t('filters'),'data-active':customized ? 'true' : undefined,onClick:openMenu,children:jsx(Codicon,{name:'list-filter'})})}),jsxs(ContextMenuContent,{children:[submenu(t('grouping'),'grouping',[['status',t('status')],['project',t('project')],['profile',t('profile')]]),submenu(t('sort'),'sort',[['updated',t('updated')],['created',t('created')],['tokens','Tokens']]),jsx(ContextMenuSeparator,{}),jsx('div',{className:'px-2 py-1 text-xs text-(--ui-text-tertiary)',children:t('show')}),...[['status','statusLine'],['model','modelLine']].map(([id,label])=>jsx(ContextMenuCheckboxItem,{checked:view.show[id],onSelect:e=>{e.preventDefault();change('show',{...view.show,[id]:!view.show[id]})},children:t(label)},id)),jsx(ContextMenuSeparator,{}),jsx('div',{className:'px-2 py-1 text-xs text-(--ui-text-tertiary)',children:t('filters')}),submenu(t('status'),'status',[['waiting',t('groupWaiting')],['running',t('groupRunning')],['blocked',t('groupBlocked')],['unread',t('groupUnread')],['done',t('done')]],true),submenu(t('project'),'project',projectOptions,true),submenu(t('profile'),'profile',profiles,true),jsx(ContextMenuCheckboxItem,{checked:view.allProfiles,onSelect:e=>{e.preventDefault();save({...view,allProfiles:!view.allProfiles,profile:[]})},children:t('allProfiles')}),jsx(ContextMenuSeparator,{}),jsx(ContextMenuItem,{onSelect:()=>change('open',{...view.open,...Object.fromEntries(groups.map(g=>[g.id,allClosed]))}),children:allClosed ? t('expandAll') : t('collapseAll')}),!!customized && jsx(ContextMenuItem,{onSelect:reset,children:t('reset')})]})]})
   const newChat = jsxs('div',{className:'portal-new-session',children:[
     jsxs('button',{type:'button',className:'portal-new-session-main','aria-busy':creating === 'line',onClick:()=>targetReady && create(target,'line'),children:[jsx(Codicon,{name:creating === 'line' ? 'loading' : 'add',spinning:creating === 'line',className:'portal-new-session-icon'}),jsxs('span',{className:'lines',children:[jsx('span',{className:'portal-new-session-label',children:t('newChat')}),targetReady ? jsx('span',{className:'meta',children:`${projectName(target.project)} · ${target.profile}`}) : jsx(Skeleton,{className:'skeleton'})]})]}),
     jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:jsx('button',{type:'button',className:'portal-new-session-picker','aria-label':t('chooseTarget'),'aria-haspopup':'menu',onClick:openMenu,children:jsx(Codicon,{name:'chevron-down',className:'portal-section-chevron'})})}),jsxs(ContextMenuContent,{children:[choice('project',t('project'),[['',t('noProject')],...available.map(p=>[p.id,p.name])]),choice('profile',t('profile'),(agents.data?.profiles || [{name:target.profile}]).map(p=>[p.name,p.name]))]})]})
@@ -334,6 +337,13 @@ const css = `
 .activity-sidebar .portal-section-action {justify-content:center;flex:none}
 .activity-sidebar :is(.portal-new-session > button,.portal-section-action):focus-visible {outline:2px solid var(--ui-accent);outline-offset:-2px}
 .activity-sidebar .activity-state {display:grid;place-items:center;width:100%;height:100%}
+.activity-sidebar .activity-waiting {color:var(--ui-warning, var(--ui-accent))}
+.activity-sidebar .activity-running,.activity-sidebar .activity-unread {color:var(--ui-accent)}
+.activity-sidebar .activity-blocked {color:var(--ui-red, var(--ui-accent))}
+.activity-sidebar .activity-done,.activity-sidebar .activity-read-title {color:var(--ui-text-tertiary)}
+.activity-sidebar .activity-unread-title {font-weight:700}
+.activity-sidebar .activity-spin {animation:activity-spin 1.5s linear infinite}
+@keyframes activity-spin {to {transform:rotate(360deg)}}
 .activity-sidebar .portal-session-row:not(:has(.meta)) {align-items:center;min-height:0}
 .activity-sidebar .activity-scroll {min-height:0;overflow-y:auto;padding:0 var(--portal-sidebar-gutter, 16px)}
 .activity-sidebar .portal-session-row {height:auto;padding-block:5px;align-items:flex-start}
@@ -343,7 +353,6 @@ const css = `
 .activity-sidebar .meta.metrics {white-space:normal}
 .activity-sidebar .metric {display:inline-flex;align-items:center;gap:3px}
 .activity-sidebar .metric svg {width:12px;height:12px}
-.activity-sidebar .activity-blocked {background:var(--ui-red, var(--ui-accent))}
 .activity-sidebar .sub {margin-left:18px;border-left:1px solid var(--ui-stroke-tertiary)}
 .activity-sidebar .more,.activity-sidebar .message {padding:6px}
 .activity-sidebar .message button {text-decoration:underline}

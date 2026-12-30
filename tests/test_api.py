@@ -4,6 +4,7 @@ import sys
 import time
 import types
 from pathlib import Path
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = int(time.time())
@@ -78,13 +79,13 @@ def test_merged_conversations_delegations_and_errors(tmp_path, monkeypatch):
 
 
 def test_running_message_times_and_cap(tmp_path, monkeypatch):
-    conn = db(tmp_path/'state.db', SESSIONS + '\nCREATE TABLE messages (session_id TEXT, timestamp REAL);')
+    conn = db(tmp_path/'state.db', SESSIONS + '\nCREATE TABLE messages (session_id TEXT, timestamp REAL, role TEXT, content TEXT);')
     session(conn, 'parent', turn_started_at=NOW-100, last_activity_at=NOW-1)
     session(conn, 'sub', source='subagent', parent_session_id='parent', turn_started_at=NOW-100, last_activity_at=NOW-1)
     session(conn, 'worker', source='kanban', turn_started_at=NOW-100, last_activity_at=NOW-1)
     for i in range(102):
         session(conn, f'done{i:03}', last_activity_at=NOW-1000-i)
-    conn.executemany('INSERT INTO messages VALUES (?,?)', [('parent', NOW-200), ('parent', NOW-150), ('sub', NOW-160), ('worker', NOW-170), ('done000', NOW-9000)])
+    conn.executemany('INSERT INTO messages (session_id,timestamp) VALUES (?,?)', [('parent', NOW-200), ('parent', NOW-150), ('sub', NOW-160), ('worker', NOW-170), ('done000', NOW-9000)])
     conn.commit(); conn.close()
     board = db(tmp_path/'kanban.db', BOARDS)
     board.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)', ('card','Card','default','running',NOW-300,NOW-250,None,'parent',None))
@@ -165,3 +166,58 @@ def test_rows_carry_what_the_thread_menu_needs(tmp_path, monkeypatch):
     assert {k: r['unread'] for k, r in rows.items()} == {'unread': 1, 'read': 0, 'untracked': 0}
     assert {k: r['pinned'] for k, r in rows.items()} == {'unread': 0, 'read': 1, 'untracked': 0}
     assert {(r['revision'], r['generation']) for r in rows.values()} == {(7, 2)}
+
+
+def test_final_question_and_user_reply(tmp_path, monkeypatch):
+    conn = db(tmp_path/'state.db', SESSIONS + '\nCREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL);')
+    for ident in ('question', 'answered', 'statement'):
+        session(conn, ident)
+    conn.executemany('INSERT INTO messages (session_id,role,content,timestamp) VALUES (?,?,?,?)', [
+        ('question','assistant','**Keep this?**  \n',NOW-3),
+        ('answered','assistant','Proceed?',NOW-4), ('answered','user','Yes',NOW-2),
+        ('statement','assistant','Done.',NOW-1)])
+    conn.commit(); conn.close()
+    rows = {r['id']:r for r in load(monkeypatch, tmp_path).activity()['conversations']}
+    assert {k:r['question'] for k,r in rows.items()} == {'question':True, 'answered':False, 'statement':False}
+
+
+def test_question_latest_uses_index_and_surfaces_sql_errors(tmp_path, monkeypatch):
+    conn = db(tmp_path/'state.db', '''CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL NOT NULL);
+        CREATE INDEX idx_messages_session ON messages(session_id, timestamp);''')
+    conn.executemany('INSERT INTO messages(session_id,role,content,timestamp) VALUES (?,?,?,?)', [
+        ('a','assistant','Old?',10), ('a','user','yes',10), ('a','tool','ignored',11),
+        ('b','assistant','Latest?',20), ('b','assistant','Older.',19)])
+    conn.row_factory = sqlite3.Row
+    api = load(monkeypatch, tmp_path)
+    rows = [{'id':'a'},{'id':'b'}]
+    statements = []
+    conn.set_trace_callback(statements.append)
+    api.final_questions(conn, rows)
+    assert [r['question'] for r in rows] == [False, True]
+    queries = [s for s in statements if s.startswith('SELECT')]
+    assert len(queries) == 2 and all('LIMIT 1' in s.upper() for s in queries)
+    assert all('idx_messages_session' in str([tuple(r) for r in conn.execute('EXPLAIN QUERY PLAN '+s)]) for s in queries)
+    conn.execute('DROP TABLE messages')
+    conn.execute('CREATE TABLE messages(session_id TEXT, timestamp REAL)')
+    with pytest.raises(sqlite3.OperationalError, match='no such column'):
+        api.final_questions(conn, rows)
+    conn.close()
+
+
+def test_linked_worker_question_and_missing_messages(tmp_path, monkeypatch):
+    conn = db(tmp_path/'state.db', SESSIONS + '''
+        CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+        CREATE INDEX idx_messages_session ON messages(session_id, timestamp);''')
+    session(conn, 'parent')
+    session(conn, 'worker', source='kanban')
+    conn.execute("INSERT INTO messages(session_id,role,content,timestamp) VALUES ('worker','assistant','Proceed?',?)", (NOW,))
+    conn.commit(); conn.close()
+    board = db(tmp_path/'kanban.db', BOARDS)
+    board.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)', ('card','Card','default','running',NOW,None,None,'parent',None))
+    board.execute('INSERT INTO task_events VALUES (?,?,?,?,?)', (1,'card','owner_admitted','{"session_id":"worker"}',NOW))
+    board.commit(); board.close()
+    api = load(monkeypatch, tmp_path)
+    parent = next(r for r in api.activity()['conversations'] if r['id']=='parent')
+    assert parent['delegations'][0]['question'] is True
+    conn = sqlite3.connect(tmp_path/'state.db'); conn.execute('DROP TABLE messages'); conn.commit(); conn.close()
+    assert all(r['question'] is False for r in api.activity()['conversations'])

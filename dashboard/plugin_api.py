@@ -1,5 +1,6 @@
 """Read recent activity across profiles and boards."""
 import json
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -48,6 +49,21 @@ def message_times(conn, rows):
             running[message['session_id']]['updated_at'] = message['timestamp']
 
 
+def final_questions(conn, rows):
+    for row in rows:
+        row['question'] = False
+    for row in rows:
+        try:
+            message = conn.execute("SELECT role, content FROM messages WHERE session_id=? AND role IN ('user','assistant') ORDER BY timestamp DESC, rowid DESC LIMIT 1", (row['id'],)).fetchone()
+        except sqlite3.OperationalError as exc:
+            if 'no such table: messages' not in str(exc):
+                raise
+            return
+        if message:
+            content = message['content'] or ''
+            row['question'] = message['role'] == 'assistant' and bool(re.search(r'[?？][\s*_~`\]})>]*$', content))
+
+
 @router.get('/activity')
 def activity(all_profiles: bool = False):
     now = time.time()
@@ -77,6 +93,7 @@ def activity(all_profiles: bool = False):
                         AND source='subagent' AND (COALESCE(last_activity_at,started_at)>? OR (turn_started_at IS NOT NULL AND ended_at IS NULL AND last_activity_at>?))''', (now-300, *part, now-86400, now-300)))
                 subs = [dict(sub) for sub in subs]
                 message_times(conn, rows + subs)
+                final_questions(conn, rows + subs)
                 for d in subs:
                     parent = d.pop('parent_session_id')
                     d.update(kind='subagent', profile=profile, state='running' if d.pop('running') else 'done')
@@ -138,11 +155,12 @@ def activity(all_profiles: bool = False):
             with closing(connect(path)) as conn:
                 workers = [dict(r) for r in selected(conn, f'SELECT {FIELDS} FROM sessions WHERE id IN ({{}})', ids, (now-300,))]
                 message_times(conn, workers)
+                final_questions(conn, workers)
                 lookup = {r['id']: r for r in workers}
                 for _, worker, d in cards:
                     if d['profile'] == profile and worker in lookup:
                         r = lookup[worker]
-                        d.update({k: r[k] for k in ('model','calls','tokens','project_id','pinned','revision','generation','unread')}, id=worker, updated_at=max(d['_base'], r['updated_at'] or 0))
+                        d.update({k: r[k] for k in ('model','calls','tokens','project_id','pinned','revision','generation','unread','question')}, id=worker, updated_at=max(d['_base'], r['updated_at'] or 0))
         except (sqlite3.Error, OSError):
             if profile not in errors:
                 errors.append(profile)
