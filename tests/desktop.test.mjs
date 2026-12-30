@@ -52,7 +52,7 @@ test('registers a fixed-header bottom pane and persists the view', () => {
   assert.equal(values.get('view').allProfiles,true)
   const restored = pane.render().type({ctx})
   assert.equal(item(restored,'Include all profiles').props.checked,true)
-  dispose()
+  dispose?.()
 })
 
 test('activity request uses active profile and explicit opt-in', async () => {
@@ -110,9 +110,19 @@ test('header omits the summary while group count and host background remain', ()
     assert.equal(heading.props.children[0].props.children, 'Working')
     assert.equal(heading.props.children[2].props.children, '2')
     assert.match(tree.props.className, /\bportal-sidebar\b/)
-    assert.doesNotMatch(style.textContent.match(/\.activity-sidebar \{[^}]+\}/)[0], /background/)
-    assert.doesNotMatch(style.textContent, /prefers-reduced-motion/)
+    style = nodes(tree).find(n=>n.type === 'style').props.children
+    assert.doesNotMatch(style.match(/\.activity-sidebar \{[^}]+\}/)[0], /background/)
+    assert.doesNotMatch(style, /prefers-reduced-motion/)
   } finally { delete globalThis.activityQuery }
+})
+
+test('styles belong to the plugin tree without modifying the host head', () => {
+  let pane
+  globalThis.document = {createElement:()=>{throw new Error('host DOM accessed')},head:{appendChild:()=>{throw new Error('host head accessed')}}}
+  const ctx = {i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose(){}, storage:{get:(k,d)=>d, set(){}}}
+  plugin.register(ctx)
+  const style = nodes(pane.render().type({ctx})).find(n=>n.type === 'style')
+  assert.match(style.props.children, /\.activity-sidebar/)
 })
 
 test('filters before absorption and groups and sorts the surviving rows', () => {
@@ -260,7 +270,7 @@ test('each entry changes the thread on the server and profile that own it', asyn
     globalThis.document.querySelectorAll = () => [tab('two'),tab('one')]
     await settle(); await settle()
     const archived = calls.splice(0)
-    assert.deepEqual(closed, ['one','/'])
+    assert.deepEqual(closed, [])
     assert.deepEqual(archived.map(c=>c[0]), ['session.mutate','toast'])
     assert.deepEqual(sent(archived), [['vm/writing','sidebar',{archived:true,pinned:false}]])
     archived.find(c=>c[0] === 'toast')[1].action.onClick(); await settle()
@@ -278,6 +288,40 @@ test('each entry changes the thread on the server and profile that own it', asyn
     assert.deepEqual([await press('delete'),globalThis.activityState.kind], [[],'delete'])
     assert.deepEqual([await press('rename'),globalThis.activityState.kind], [[],'rename'])
   } finally { delete globalThis.activityQuery; delete globalThis.activitySide; delete globalThis.activityAck }
+})
+
+test('archive and delete leave tabs untouched and colors are never guessed', async () => {
+  const calls = fakeHost(), touched = []
+  globalThis.location = {hash:'#/one?profile=writing'}
+  globalThis.activityHost.navigate = path => touched.push(path)
+  globalThis.localStorage = {getItem:()=>{touched.push('storage');return '{"one":"red"}'}}
+  try {
+    let tree = render()
+    const swatches = nodes(tree).find(n=>n.type?.name === 'ColorSwatches')
+    assert.equal(swatches.props.value, null)
+    swatches.props.onChange('red'); swatches.props.onChange(null)
+    assert.deepEqual(calls.splice(0), [['color','one','red'],['color','one',null]])
+    item(byClass(tree,'portal-session-item'),'archive').props.onSelect()
+    globalThis.document.querySelectorAll = () => {touched.push('host DOM');return []}
+    await settle(); await settle()
+    assert.equal(calls[0][2].payload.archived, true)
+    assert.deepEqual(touched, [])
+    tree = render()
+    item(byClass(tree,'portal-session-item'),'delete').props.onSelect()
+    globalThis.activityDialog = globalThis.activityState
+    tree = render()
+    const dialog = nodes(tree).find(n=>n.type?.name === 'Delete')
+    await dialog.type(dialog.props).props.onConfirm()
+    assert.equal(calls.filter(c=>c[0] === 'session.mutate').at(-1)[2].operation, 'delete')
+    assert.deepEqual(touched, [])
+  } finally { delete globalThis.activityDialog; delete globalThis.localStorage; delete globalThis.activityQuery }
+})
+
+test('release versions agree', async () => {
+  const yaml = await readFile(new URL('../plugin.yaml', import.meta.url), 'utf8')
+  const manifest = JSON.parse(await readFile(new URL('../dashboard/manifest.json', import.meta.url), 'utf8'))
+  assert.match(yaml, /^version: 0\.5\.1$/m)
+  assert.equal(manifest.version, '0.5.1')
 })
 
 test('a change made elsewhere is retried once, any other refusal is reported', async () => {

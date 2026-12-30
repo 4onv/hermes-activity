@@ -20,7 +20,7 @@ export async function load() {
   const names = source.match(/import \{([^}]+)\} from '@hermes\/plugin-sdk'/)[1].split(',').map(n => n.trim())
   const code = source
     .replace("'@hermes/plugin-sdk'", `'${stub(names.map(n => `export const ${n}=${sdk[n] || '()=>{}'}`).join('\n'))}'`)
-    .replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,x=>{globalThis.activityState=x}], useEffect=()=>{}, useRef=()=>({})')}'`)
+    .replace("'react'", `'${stub('export const useState=v=>[v===null && globalThis.activityDialog ? globalThis.activityDialog : typeof v==="function"?v():v,x=>{globalThis.activityState=x}], useEffect=()=>{}, useRef=()=>({})')}'`)
     .replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
   return import(stub(code))
 }

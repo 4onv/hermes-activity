@@ -150,12 +150,6 @@ async function loaded(row, work) {
   }
 }
 const inMain = row => location.hash.split('?')[0] === `#/${encodeURIComponent(row.id)}`
-// An archived or deleted chat leaves the screen, as from the original sidebar.
-function leave(row) {
-  // shortcut: the SDK cannot close a chat, so this presses the tab's own close button; switch when it can.
-  for (const tab of document.querySelectorAll('[data-pane-tab-id]')) if (tab.dataset.paneTabId === `session-tile:${row.id}`) tab.querySelector('button')?.click()
-  if (inMain(row)) host.navigate('/')
-}
 async function branch(row) {
   const intent = inMain(row) ? 'in-place' : 'tab'
   const {branched_session_id} = await loaded(row, () => change(row, 'branch', {}))
@@ -173,9 +167,8 @@ export const activityHelpers = { state, group, model, usage, filterRows, sortRow
 const dot = s => waiting(s) || s === 'waiting' ? 'size-1.5 rounded-full bg-ds-warning' : s === 'running' ? 'size-1.5 rounded-full bg-(--ui-accent)' : s === 'blocked' ? 'size-1.5 rounded-full activity-blocked' : 'size-1 rounded-full bg-(--ui-text-quaternary)'
 function Appearance({row}) {
   const {t} = useI18n()
-  const [color,setColor] = useState(() => { try { return JSON.parse(localStorage.getItem('hermes.desktop.sessionColors'))[row.id] ?? null } catch { return null } })
-  // shortcut: the SDK writes colors but does not read them, so the current one comes from Desktop's own key; switch when the SDK reads it.
-  return jsx(ColorSwatches,{clearLabel:t.sidebar.projects.noColor,swatches:PROFILE_SWATCHES,value:color,onChange:c=>{host.sessions.setColor(row.id,c);setColor(c)}})
+  // shortcut: the SDK cannot read the current color; show it when a reader is available.
+  return jsx(ColorSwatches,{clearLabel:t.sidebar.projects.noColor,swatches:PROFILE_SWATCHES,value:null,onChange:c=>host.sessions.setColor(row.id,c)})
 }
 const action = (icon, label, onSelect, props) => jsxs(ContextMenuItem,{onSelect,...props,children:[jsx(Codicon,{name:icon,size:'0.875rem'}),jsx('span',{children:label})]})
 function Projects({row, run}) {
@@ -204,8 +197,6 @@ function ThreadMenu({row, focused, ask, refresh}) {
   const submenu = (icon, label, className, children) => jsxs(ContextMenuSub,{children:[jsxs(ContextMenuSubTrigger,{children:[jsx(Codicon,{name:icon,size:'0.875rem'}),jsx('span',{children:label})]}),jsx(ContextMenuSubContent,{className,children})]})
   const archive = () => run(async () => {
     await change(row,'sidebar',{archived:true,pinned:false})
-    leave(row)
-    // Leaving the main chat clears the notifications: Undo is offered once that is done.
     await refresh()
     host.notify({kind:'success',message:app.desktop.archived,durationMs:5000,action:{label:app.notifications.actions.undoArchive,onClick:()=>run(()=>change(row,'sidebar',{archived:false}),app.desktop.unarchiveFailed)}})
   }, app.desktop.archiveFailed)
@@ -245,7 +236,7 @@ function Rename({row, close, refresh}) {
 }
 function Delete({row, close, refresh}) {
   const {t:app} = useI18n(), r = app.sidebar.row
-  return jsx(ConfirmDialog,{open:true,destructive:true,title:r.deleteTitle,description:r.deleteDesc(row.title || r.untitledPlaceholder),confirmLabel:app.common.delete,busyLabel:r.deleting,doneLabel:r.deleted,onClose:close,onConfirm:async()=>{ await change(row,'delete',{}); leave(row); refresh() }})
+  return jsx(ConfirmDialog,{open:true,destructive:true,title:r.deleteTitle,description:r.deleteDesc(row.title || r.untitledPlaceholder),confirmLabel:app.common.delete,busyLabel:r.deleting,doneLabel:r.deleted,onClose:close,onConfirm:async()=>{ await change(row,'delete',{}); refresh() }})
 }
 function Entry({row, now, focused, show, ask, refresh, delegation=false}) {
   const t = usePluginI18n(ID)
@@ -331,7 +322,7 @@ function Pane({ctx}) {
     data && data.failed.length > 0 && jsx('div',{className:'message',children:t('statusError',data.failed.join(', '))}),
     data && !groups.length && jsxs('div',{className:'message',children:[hasFilters ? t('noFiltered') : t('noRecent'),!!hasFilters && jsx('button',{type:'button',onClick:reset,children:t('reset')})]}),
     groups.map(g=>{const opened=isOpen(g.id), cap=view.grouping === 'status' ? (g.id==='status:done' ? (limits[g.id] || 50) : Infinity) : (limits[g.id] || 5);let done=0;const visible=g.rows.filter(r=>bucket(r)!=='done' || ++done<=cap), remaining=done-Math.min(done,cap);return jsxs('section',{children:[jsxs('div',{className:'portal-section-header',children:[jsxs('button',{type:'button',className:'portal-section-title','aria-expanded':opened,onClick:()=>change('open',{...view.open,[g.id]:!opened}),children:[jsx('span',{className:'portal-section-label',children:g.label}),jsx(Codicon,{name:'chevron-down',className:'portal-section-chevron'}),jsx('span',{className:'portal-section-count',children:`${num(t).format(g.rows.length)}${g.id==='status:done' && data?.truncated ? '+' : ''}`})]}),view.grouping !== 'status' && plus(g)]}),opened && visible.map(r=>jsx(Entry,{row:r,now:data.now,focused,show:view.show,ask:setDialog,refresh:query.refetch},key(r))),opened && remaining>0 && jsx('button',{type:'button',className:'more',onClick:()=>setLimits({...limits,[g.id]:cap+(view.grouping==='status'?50:5)}),children:view.grouping==='status' ? t('showNext') : t('showMore',num(t).format(remaining))})]},g.id)})
-  ]}),dialog && jsx(dialog.kind === 'delete' ? Delete : Rename,{row:dialog.row,close:()=>setDialog(null),refresh:query.refetch})]})
+  ]}),dialog && jsx(dialog.kind === 'delete' ? Delete : Rename,{row:dialog.row,close:()=>setDialog(null),refresh:query.refetch}),jsx('style',{children:css})]})
 }
 const css = `
 .activity-sidebar {display:flex;flex-direction:column;color:var(--ui-text-primary)}
@@ -359,7 +350,5 @@ const css = `
 `
 export default {id:ID,name:'Activity',register(ctx) {
   ctx.i18n.register(bundles)
-  const style = document.createElement('style'); style.textContent=css; document.head.appendChild(style)
-  ctx.onDispose(()=>style.remove())
   ctx.register({id:'pane-bottom',area:'panes',title:ctx.i18n.t('activity'),data:{tabTitle:()=>jsx(ActivityTitle,{}),placement:'left',collapsible:true,headerVeto:true,dock:{pane:'sessions',pos:'bottom'},height:'40vh'},render:()=>jsx(Pane,{ctx})})
 }}
