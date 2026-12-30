@@ -60,8 +60,8 @@ Use **Filters** to group, sort and filter the list, show or hide detail lines, a
 ## Data and privacy
 
 - **Reads:** the active profile's session database; other profiles' session databases only with **Include all profiles** on. It also reads shared Kanban databases and the project database. These databases are opened read-only.
-- **Writes:** view preferences to Desktop plugin storage. Menu actions you choose change the chat through Hermes: rename, pin, read state, color, project, archive, branch, and permanent deletion after confirmation. Copy ID writes to the clipboard; Export downloads the chat as JSON.
-- **Calls:** the connected Hermes server for live status, approvals, projects, chat creation and session actions; Desktop opens selected sessions. The plugin makes no third-party network calls.
+- **Writes:** view preferences to Desktop plugin storage. Menu actions can change chats through Hermes; Appearance sets a color through the Desktop SDK. Copy ID writes to the clipboard; Export downloads the chat as JSON.
+- **Calls:** Hermes for live status, approvals, projects, chat creation and session actions; Desktop opens selected sessions. Some calls identify a profile without explicitly identifying its server; see [action routing](docs/details.md#conversations-and-view-settings). The plugin makes no third-party network calls.
 
 [Exactly what Activity reads and calls](docs/details.md#data-and-privacy), including how profile selection works.
 
