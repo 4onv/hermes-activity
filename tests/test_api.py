@@ -168,6 +168,17 @@ def test_rows_carry_what_the_thread_menu_needs(tmp_path, monkeypatch):
     assert {(r['revision'], r['generation']) for r in rows.values()} == {(7, 2)}
 
 
+def test_last_paragraph_questions_exclude_code_and_urls(tmp_path, monkeypatch):
+    conn = db(tmp_path/'state.db', SESSIONS + '\nCREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL);')
+    cases = {'signals': 'Résumé.\n\nTu valides ? Je lance ensuite.', 'earlier': 'Pourquoi ?\n\nTerminé.', 'url': 'Voir https://example.com/?a=b', 'inline': 'Exemple `why?` fini.', 'fenced': 'Résumé\n\n```python\nwhy?\n```', 'unclosed': 'Résumé\n\n```python\nwhy?', 'indented': 'Résumé\n\n    why?', 'unicode': 'Prêt？ Merci.'}
+    for ident, content in cases.items():
+        session(conn, ident)
+        conn.execute('INSERT INTO messages(session_id,role,content,timestamp) VALUES (?, ?, ?, ?)', (ident, 'assistant', content, NOW))
+    conn.commit(); conn.close()
+    rows = {r['id']:r['question'] for r in load(monkeypatch, tmp_path).activity()['conversations']}
+    assert rows == {'signals':True, 'earlier':False, 'url':False, 'inline':False, 'fenced':False, 'unclosed':False, 'indented':False, 'unicode':True}
+
+
 def test_final_question_and_user_reply(tmp_path, monkeypatch):
     conn = db(tmp_path/'state.db', SESSIONS + '\nCREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL);')
     for ident in ('question', 'answered', 'statement'):

@@ -55,6 +55,39 @@ test('registers a fixed-header bottom pane and persists the view', () => {
   dispose?.()
 })
 
+test('plugin storage tracks first observation, later activity and consultation', async () => {
+  const values = new Map(), storage = {get:(k,d)=>values.has(k)?values.get(k):d, set:(k,v)=>values.set(k,v)}
+  const row = {id:'x',profile:'p',updated_at:10,activity_at:10,running:false,unread:0,delegations:[]}
+  const ctx = {storage,rest:async()=>({conversations:[row]})}
+  assert.equal(!!(await h.fetchActivity(ctx)).conversations[0].unread, false)
+  row.activity_at = 11
+  assert.equal(!!(await h.fetchActivity(ctx)).conversations[0].unread, true)
+  h.consult(storage, {...row,connection:'vm'})
+  assert.equal((await h.fetchActivity(ctx)).conversations[0].unread, false)
+  row.activity_at = 12
+  assert.equal((await h.fetchActivity(ctx)).conversations[0].unread, true)
+  assert.equal((await h.fetchActivity({...ctx, storage:{get:storage.get,set:storage.set}})).conversations[0].unread, true)
+  globalThis.activityHost.state.connectionId.get = ()=>'other'
+  try { assert.equal((await h.fetchActivity(ctx)).conversations[0].unread, false) }
+  finally { globalThis.activityHost.state.connectionId.get = ()=>'vm' }
+  h.consult(storage, {...row,connection:'vm'}, true)
+  assert.equal((await h.fetchActivity(ctx)).conversations[0].unread, true)
+  h.consult(storage, {...row,connection:'vm'})
+  assert.equal((await h.fetchActivity(ctx)).conversations[0].unread, false)
+})
+
+test('returning to a focused chat consults it even if the intervening chat is absent', () => {
+  const pane = mount(), base = {id:'a',profile:'p',connection:'vm',activity_at:10,updated_at:10,state:'done',delegations:[]}
+  globalThis.activityProfile = 'p'; globalThis.activityFocused = 'a'; globalThis.activityRef = {}; globalThis.activityEffects = []
+  const renderFocus = rows => { globalThis.activityQuery = {data:{conversations:rows,errors:[],failed:[],projects:[],now:20},refetch(){}}; pane.render(); globalThis.activityEffects.splice(0)[0]() }
+  try {
+    renderFocus([base])
+    globalThis.activityFocused = 'absent'; renderFocus([base])
+    globalThis.activityFocused = 'a'; renderFocus([{...base,activity_at:11}])
+    assert.equal(pane.values.get('read-state')[JSON.stringify(['vm','p','a'])].at, 11)
+  } finally { delete globalThis.activityProfile; delete globalThis.activityFocused; delete globalThis.activityRef; delete globalThis.activityEffects; delete globalThis.activityQuery }
+})
+
 test('activity request uses active profile and explicit opt-in', async () => {
   let path
   const data = await h.fetchActivity({rest:async p=>{path=p;return {conversations:[]}}})
@@ -385,8 +418,8 @@ test('archive and delete leave tabs untouched and colors are never guessed', asy
 test('release versions agree', async () => {
   const yaml = await readFile(new URL('../plugin.yaml', import.meta.url), 'utf8')
   const manifest = JSON.parse(await readFile(new URL('../dashboard/manifest.json', import.meta.url), 'utf8'))
-  assert.match(yaml, /^version: 0\.6\.0$/m)
-  assert.equal(manifest.version, '0.6.0')
+  assert.match(yaml, /^version: 0\.6\.1$/m)
+  assert.equal(manifest.version, '0.6.1')
 })
 
 test('a change made elsewhere is retried once, any other refusal is reported', async () => {

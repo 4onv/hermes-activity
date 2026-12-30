@@ -1,5 +1,5 @@
 import { host, useI18n, usePluginI18n, useQuery, useValue, ackStoredSessionId, isSubmitEnter, randomUuid, PROFILE_SWATCHES, ColorSwatches, ConfirmDialog, CopyButton, RowButton, SidebarRowLead, Codicon, Tip, Skeleton, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuCheckboxItem, Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, Input, Button } from '@hermes/plugin-sdk'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const bundles = {
@@ -62,6 +62,26 @@ const timeout = promise => new Promise((resolve,reject) => {
   const timer = setTimeout(() => reject(new Error('timeout')), 4000)
   Promise.resolve(promise).then(v => { clearTimeout(timer); resolve(v) }, e => { clearTimeout(timer); reject(e) })
 })
+const readKey = row => JSON.stringify([row.connection || '', row.profile, row.id])
+function consult(storage, row, unread=false) {
+  const reads = {...storage.get('read-state', {})}
+  reads[readKey(row)] = unread ? {at:row.activity_at, unread:true} : {at:row.activity_at}
+  storage.set('read-state', reads)
+}
+function tracked(storage, rows, connection) {
+  if (!storage) return rows
+  const reads = {...storage.get('read-state', {})}
+  let changed = false
+  const track = row => {
+    if (!row.id || row.activity_at == null) return {...row,connection}
+    const k = readKey({...row,connection})
+    if (!Object.hasOwn(reads,k)) { reads[k] = {at:row.activity_at}; changed = true }
+    return {...row,connection,unread:!!reads[k].unread || row.activity_at > reads[k].at}
+  }
+  const result = rows.map(r => ({...track(r),delegations:r.delegations.map(track)}))
+  if (changed) storage.set('read-state', reads)
+  return result
+}
 async function fetchActivity(ctx, allProfiles=false) {
   // Requests follow the open chat's profile; the opt-in read goes through the default profile, where the plugin may be the only copy.
   let data
@@ -72,6 +92,7 @@ async function fetchActivity(ctx, allProfiles=false) {
     if (e?.status === 404 || e?.statusCode === 404 || /\b404\b/.test(e?.message || '')) return {missing:true}
     throw e
   }
+  data = {...data, conversations:tracked(ctx.storage, data.conversations, connection)}
   const profiles = [...new Set(data.conversations.filter(r=>r.running && r.source !== 'kanban').map(r=>r.profile))]
   const active = {}, failed = [], approvals = {}
   await Promise.all(profiles.map(async profile => {
@@ -88,7 +109,7 @@ async function fetchActivity(ctx, allProfiles=false) {
   }))
   return {...data, failed, conversations:data.conversations.map(r=>({...r,connection,state:state(r,active,approvals),delegations:r.delegations.map(d=>({...d,connection,state:d.state === 'waiting' ? 'waiting' : d.question ? 'question' : d.state === 'done' && d.unread ? 'unread' : d.state})).sort((a,b)=>ranks.indexOf(bucket(a))-ranks.indexOf(bucket(b)) || b.updated_at-a.updated_at)}))}
 }
-function open(row, t, intent='sidebar') { return Promise.resolve().then(async()=>{ await host.openSession(row.id,{profile:row.profile,intent}); if (row.unread) { await change(row,'sidebar',{unread:false}); ackStoredSessionId(row.id,row.profile,row.connection || undefined) } }).catch(e=>host.notifyError(e,t('openError'))) }
+function open(row, t, intent='sidebar', storage, refresh) { return Promise.resolve().then(async()=>{ await host.openSession(row.id,{profile:row.profile,intent}); if (storage && row.activity_at != null) { consult(storage,row); refresh?.() } if (row.unread) { await change(row,'sidebar',{unread:false}); ackStoredSessionId(row.id,row.profile,row.connection || undefined) } }).catch(e=>host.notifyError(e,t('openError'))) }
 async function createChat({project, profile}, name, t=english) {
   if (!project) { await host.newChat(profile); return null }
   const {projects} = await host.request('projects.list', {profile})
@@ -167,7 +188,7 @@ async function exportChat(row) {
   a.href = url; a.download = `${part(row.title,48) || 'session'}-${part(row.id,8)}.json`; a.click()
   URL.revokeObjectURL(url)
 }
-export const activityHelpers = { state, group, model, usage, filterRows, sortRows, viewGroups, viewValue, fetchActivity, createChat, change, branch, exportChat, age, bundles }
+export const activityHelpers = { state, group, model, usage, filterRows, sortRows, viewGroups, viewValue, fetchActivity, consult, createChat, change, branch, exportChat, age, bundles }
 const icon = s => waiting(s) || s === 'waiting' ? 'question' : s === 'running' ? 'loading' : s === 'blocked' ? 'warning' : s === 'unread' ? 'circle-filled' : 'check'
 function Appearance({row}) {
   const {t} = useI18n()
@@ -194,7 +215,7 @@ function Projects({row, run}) {
   ]
 }
 // The order, icons and separators of Desktop's own thread menu (session-actions-menu.tsx).
-function ThreadMenu({row, focused, ask, refresh}) {
+function ThreadMenu({row, focused, ask, refresh, storage}) {
   const {t:app} = useI18n(), t = usePluginI18n(ID), r = app.sidebar.row
   const run = async (work, failed) => { try { await work(); await refresh() } catch (e) { host.notifyError(e,failed) } }
   const isOpen = focused === row.id
@@ -205,12 +226,12 @@ function ThreadMenu({row, focused, ask, refresh}) {
     host.notify({kind:'success',message:app.desktop.archived,durationMs:5000,action:{label:app.notifications.actions.undoArchive,onClick:()=>run(()=>change(row,'sidebar',{archived:false}),app.desktop.unarchiveFailed)}})
   }, app.desktop.archiveFailed)
   return [
-    isOpen ? jsxs(ContextMenuItem,{disabled:true,'aria-label':r.openInNewTabAlreadyOpen,children:[jsx(Codicon,{name:'browser',size:'0.875rem'},'icon'),jsx('span',{className:'whitespace-nowrap',children:r.openInNewTab},'label'),jsx('span',{className:'ms-auto shrink-0 ps-4 whitespace-nowrap text-(--ui-text-tertiary)',children:r.alreadyOpen},'hint')]},'tab') : action('browser',r.openInNewTab,()=>open(row,t,'tab')),
-    action('link-external',r.newWindow,()=>open(row,t,'window')),
+    isOpen ? jsxs(ContextMenuItem,{disabled:true,'aria-label':r.openInNewTabAlreadyOpen,children:[jsx(Codicon,{name:'browser',size:'0.875rem'},'icon'),jsx('span',{className:'whitespace-nowrap',children:r.openInNewTab},'label'),jsx('span',{className:'ms-auto shrink-0 ps-4 whitespace-nowrap text-(--ui-text-tertiary)',children:r.alreadyOpen},'hint')]},'tab') : action('browser',r.openInNewTab,()=>open(row,t,'tab',storage,refresh)),
+    action('link-external',r.newWindow,()=>open(row,t,'window',storage,refresh)),
     jsx(ContextMenuSeparator,{}),
     action('edit',r.rename,()=>ask({kind:'rename',row})),
     action('pin',row.pinned ? r.unpin : r.pin,()=>run(()=>change(row,'sidebar',{pinned:!row.pinned}),row.pinned ? r.unpin : r.pin)),
-    action(row.unread ? 'mail-read' : 'mail',row.unread ? r.markRead : r.markUnread,()=>run(async()=>{ if (row.unread) ackStoredSessionId(row.id,row.profile,row.connection || undefined); await change(row,'sidebar',{unread:!row.unread}) },r.unreadFailed)),
+    action(row.unread ? 'mail-read' : 'mail',row.unread ? r.markRead : r.markUnread,()=>run(async()=>{ await change(row,'sidebar',{unread:!row.unread}); if (storage && row.activity_at != null) consult(storage,row,!row.unread); if (row.unread) ackStoredSessionId(row.id,row.profile,row.connection || undefined) },r.unreadFailed)),
     submenu('symbol-color',app.sidebar.projects.menuAppearance,'p-2',jsx(Appearance,{row})),
     jsx(CopyButton,{appearance:'context-menu-item',errorMessage:r.copyIdFailed,iconClassName:'size-3.5 text-current',label:r.copyId,onCopyError:e=>host.notifyError(e,r.copyIdFailed),text:row.id}),
     jsx(ContextMenuSeparator,{}),
@@ -242,7 +263,7 @@ function Delete({row, close, refresh}) {
   const {t:app} = useI18n(), r = app.sidebar.row
   return jsx(ConfirmDialog,{open:true,destructive:true,title:r.deleteTitle,description:r.deleteDesc(row.title || r.untitledPlaceholder),confirmLabel:app.common.delete,busyLabel:r.deleting,doneLabel:r.deleted,onClose:close,onConfirm:async()=>{ await change(row,'delete',{}); refresh() }})
 }
-function Entry({row, now, focused, show, ask, refresh, delegation=false}) {
+function Entry({row, now, focused, show, ask, refresh, storage, delegation=false}) {
   const t = usePluginI18n(ID)
   const [expanded, setExpanded] = useState(false)
   const isCard = delegation && row.kind === 'card'
@@ -254,9 +275,9 @@ function Entry({row, now, focused, show, ask, refresh, delegation=false}) {
   const point = jsx(Codicon,{name:icon(row.state),className:row.state === 'running' ? 'activity-spin' : undefined,'aria-hidden':true})
   const content = [jsx(SidebarRowLead,{children:jsx(Tip,{label:stateLabel,children:jsx('span',{className:`activity-state activity-${bucket(row)}`,role:'img','aria-label':stateLabel,children:point})})}),jsxs('span',{className:'lines',children:[jsx('span',{className:`portal-session-title ${row.unread ? 'activity-unread-title' : row.state === 'done' ? 'activity-read-title' : ''}`,title,children:title}),show.status && jsx('span',{className:'meta',children:second}),show.model && (!delegation || row.model) && jsxs('span',{className:'meta metrics',children:[metric('chip',t('model'),row.model ? model(row.model,t) : t('notMeasured')),' · ',metric('comment-discussion',t('turnsTooltip'),row.calls == null ? t('notMeasured') : num(t).format(row.calls)),' · ',row.tokens == null || (row.calls > 0 && !row.tokens) ? t('tokensMissing') : `${num(t).format(row.tokens)}\u00a0tokens`]})]})]
   const ds = row.delegations || []
-  const button = jsxs(RowButton,{className:'portal-session-row','aria-current':focused === row.id ? 'page' : undefined,onClick:e=>open(row,t,!(e.metaKey || e.ctrlKey) ? 'sidebar' : e.shiftKey ? 'window' : 'tab'),children:content})
-  const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:button}),jsx(ContextMenuContent,{className:'w-max min-w-40',children:jsx(ThreadMenu,{row,focused,ask,refresh})})]})
-  return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? menu : jsxs('div',{className:'portal-session-row',children:content})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${t('delegations',num(t).format(ds.length),ds.length)} · ${summary(ds,t)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,show,ask,refresh,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
+  const button = jsxs(RowButton,{className:'portal-session-row','aria-current':focused === row.id ? 'page' : undefined,onClick:e=>open(row,t,!(e.metaKey || e.ctrlKey) ? 'sidebar' : e.shiftKey ? 'window' : 'tab',storage,refresh),children:content})
+  const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:button}),jsx(ContextMenuContent,{className:'w-max min-w-40',children:jsx(ThreadMenu,{row,focused,ask,refresh,storage})})]})
+  return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? menu : jsxs('div',{className:'portal-session-row',children:content})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${t('delegations',num(t).format(ds.length),ds.length)} · ${summary(ds,t)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,show,ask,refresh,storage,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
 }
 function ActivityTitle() {
   const t = usePluginI18n(ID)
@@ -275,6 +296,17 @@ function Pane({ctx}) {
   const missing = query.data?.missing, data = missing ? undefined : query.data, rows = data?.conversations || []
   const groups = viewGroups(rows,view,data?.projects || [],t)
   const at = focused || `draft:${profile}`, row = rows.find(r=>r.id === focused)
+  const lastFocus = useRef(null)
+  useEffect(()=>{
+    const identity = JSON.stringify([host.state.focusedSessionOwner.get()?.connectionId || host.state.connectionId.get(), profile, focused])
+    if (!focused) { lastFocus.current = null; return }
+    if (lastFocus.current?.identity !== identity) lastFocus.current = {identity, consulted:false}
+    if (row && row.profile === profile && row.activity_at != null && !lastFocus.current.consulted) {
+      lastFocus.current.consulted = true
+      consult(ctx.storage,row)
+      query.refetch()
+    }
+  },[focused,profile,row,ctx.storage])
   const [pick,setPick] = useState(null)
   useEffect(()=>setPick(p=>p?.at === at ? p : null),[at])
   const picked = pick?.at === at ? pick : null
@@ -325,7 +357,7 @@ function Pane({ctx}) {
     data && data.errors.length > 0 && jsx('div',{className:'message',children:t('incomplete',data.errors.join(', '))}),
     data && data.failed.length > 0 && jsx('div',{className:'message',children:t('statusError',data.failed.join(', '))}),
     data && !groups.length && jsxs('div',{className:'message',children:[hasFilters ? t('noFiltered') : t('noRecent'),!!hasFilters && jsx('button',{type:'button',onClick:reset,children:t('reset')})]}),
-    groups.map(g=>{const opened=isOpen(g.id), cap=view.grouping === 'status' ? (g.id==='status:done' ? (limits[g.id] || 50) : Infinity) : (limits[g.id] || 5);let done=0;const visible=g.rows.filter(r=>bucket(r)!=='done' || ++done<=cap), remaining=done-Math.min(done,cap);return jsxs('section',{children:[jsxs('div',{className:'portal-section-header',children:[jsxs('button',{type:'button',className:'portal-section-title','aria-expanded':opened,onClick:()=>change('open',{...view.open,[g.id]:!opened}),children:[jsx('span',{className:'portal-section-label',children:g.label}),jsx(Codicon,{name:'chevron-down',className:'portal-section-chevron'}),jsx('span',{className:'portal-section-count',children:`${num(t).format(g.rows.length)}${g.id==='status:done' && data?.truncated ? '+' : ''}`})]}),view.grouping !== 'status' && plus(g)]}),opened && visible.map(r=>jsx(Entry,{row:r,now:data.now,focused,show:view.show,ask:setDialog,refresh:query.refetch},key(r))),opened && remaining>0 && jsx('button',{type:'button',className:'more',onClick:()=>setLimits({...limits,[g.id]:cap+(view.grouping==='status'?50:5)}),children:view.grouping==='status' ? t('showNext') : t('showMore',num(t).format(remaining))})]},g.id)})
+    groups.map(g=>{const opened=isOpen(g.id), cap=view.grouping === 'status' ? (g.id==='status:done' ? (limits[g.id] || 50) : Infinity) : (limits[g.id] || 5);let done=0;const visible=g.rows.filter(r=>bucket(r)!=='done' || ++done<=cap), remaining=done-Math.min(done,cap);return jsxs('section',{children:[jsxs('div',{className:'portal-section-header',children:[jsxs('button',{type:'button',className:'portal-section-title','aria-expanded':opened,onClick:()=>change('open',{...view.open,[g.id]:!opened}),children:[jsx('span',{className:'portal-section-label',children:g.label}),jsx(Codicon,{name:'chevron-down',className:'portal-section-chevron'}),jsx('span',{className:'portal-section-count',children:`${num(t).format(g.rows.length)}${g.id==='status:done' && data?.truncated ? '+' : ''}`})]}),view.grouping !== 'status' && plus(g)]}),opened && visible.map(r=>jsx(Entry,{row:r,now:data.now,focused,show:view.show,ask:setDialog,refresh:query.refetch,storage:ctx.storage},key(r))),opened && remaining>0 && jsx('button',{type:'button',className:'more',onClick:()=>setLimits({...limits,[g.id]:cap+(view.grouping==='status'?50:5)}),children:view.grouping==='status' ? t('showNext') : t('showMore',num(t).format(remaining))})]},g.id)})
   ]}),dialog && jsx(dialog.kind === 'delete' ? Delete : Rename,{row:dialog.row,close:()=>setDialog(null),refresh:query.refetch}),jsx('style',{children:css})]})
 }
 const css = `

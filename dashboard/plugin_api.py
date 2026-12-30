@@ -12,7 +12,7 @@ from hermes_constants import get_default_hermes_root, get_hermes_home
 router = APIRouter()
 FIELDS = '''id, source, model, parent_session_id, title, api_call_count AS calls,
  COALESCE(input_tokens,0)+COALESCE(output_tokens,0)+COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0) AS tokens,
- COALESCE(last_activity_at,started_at) AS updated_at, project_id, pinned, runtime_revision AS revision, runtime_generation AS generation,
+ COALESCE(last_activity_at,started_at) AS updated_at, COALESCE(last_activity_at,started_at) AS activity_at, project_id, pinned, runtime_revision AS revision, runtime_generation AS generation,
  last_read_at IS NOT NULL AND COALESCE(last_activity_at,started_at)>last_read_at AS unread,
  (turn_started_at IS NOT NULL AND ended_at IS NULL AND last_activity_at > ?) AS running'''
 
@@ -61,7 +61,9 @@ def final_questions(conn, rows):
             return
         if message:
             content = message['content'] or ''
-            row['question'] = message['role'] == 'assistant' and bool(re.search(r'[?？][\s*_~`\]})>]*$', content))
+            content = re.sub(r'(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]{0,3}\1[ \t]*$|\Z)|^(?: {4}|\t)[^\n]*$|`+[^`\n]*`+|https?://[^\s<>]+', '', content)
+            paragraph = re.split(r'\n\s*\n', content.strip())[-1]
+            row['question'] = message['role'] == 'assistant' and bool(re.search(r'[?？]', paragraph))
 
 
 @router.get('/activity')
@@ -160,7 +162,7 @@ def activity(all_profiles: bool = False):
                 for _, worker, d in cards:
                     if d['profile'] == profile and worker in lookup:
                         r = lookup[worker]
-                        d.update({k: r[k] for k in ('model','calls','tokens','project_id','pinned','revision','generation','unread','question')}, id=worker, updated_at=max(d['_base'], r['updated_at'] or 0))
+                        d.update({k: r[k] for k in ('model','calls','tokens','project_id','pinned','revision','generation','unread','question','activity_at')}, id=worker, updated_at=max(d['_base'], r['updated_at'] or 0))
         except (sqlite3.Error, OSError):
             if profile not in errors:
                 errors.append(profile)
