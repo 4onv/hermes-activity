@@ -2,7 +2,7 @@
 
 ## Conversations and view settings
 
-Activity groups conversations active in the last 24 hours by status. Rows show profile, status, age, model, turns (model calls) and tokens (input, output and cache); unavailable values are marked as not measured. The list includes running conversations and up to 100 other recent conversations. Archived, hidden, cron, subagent, one-shot and tool sessions are excluded from the top-level list. Recent subagents and linked Kanban cards appear beneath their parent conversation.
+Activity groups conversations active in the last 24 hours by status. A conversation with a running delegation is shown as working even when its own session is idle; a question or approval still takes priority. Rows show profile, status, age, model, turns (model calls) and tokens (input, output and cache); unavailable values are marked as not measured. The list includes running conversations and up to 100 other recent conversations. Archived, hidden, cron, subagent, one-shot and tool sessions are excluded from the top-level list. Recent subagents and linked Kanban cards appear beneath their parent conversation.
 
 Click a conversation to focus it if already open; otherwise it replaces the current chat, exactly as in the Chats sidebar: the last focused chat of a split layout, or the main chat when all chats share one tab strip. Cmd/Ctrl-click opens a tab, Shift+Cmd/Ctrl-click a window.
 
@@ -30,7 +30,7 @@ hermes -p <profile> plugins install Zacaria/hermes-activity --enable
 
 With **Include all profiles** on, Activity asks the `default` profile, which reads every profile on that Hermes server, whichever chat is open.
 
-For development from a local checkout, install the server half with `hermes -p default plugins install file://<absolute-path-to-checkout> --enable`. On the Desktop machine, copy `desktop/plugin.js` to `~/.hermes/desktop-plugins/activity-sidebar/plugin.js` and place a `.hermes-package.json` alongside it containing `{"package":"activity-sidebar","version":"0.5.1"}`. Enable the Desktop half in Plugins. Keep the server and Desktop halves on the same version. Hermes 1.1.0 or later is required.
+For development from a local checkout, install the server half with `hermes -p default plugins install file://<absolute-path-to-checkout> --enable`. On the Desktop machine, copy `desktop/plugin.js` to `~/.hermes/desktop-plugins/activity-sidebar/plugin.js` and place a `.hermes-package.json` alongside it containing `{"package":"activity-sidebar","version":"0.5.2"}`. Enable the Desktop half in Plugins. Keep the server and Desktop halves on the same version. Hermes 1.1.0 or later is required.
 
 ## Data and privacy
 

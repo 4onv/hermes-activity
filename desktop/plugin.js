@@ -18,6 +18,7 @@ const waiting = s => s === 'question' || s === 'approval'
 function state(row, active, approvals) {
   const live = active[row.profile]?.[row.id]
   if (live === 'waiting') return approvals[key(row)] || 'question'
+  if (row.delegations?.some(d => d.state === 'running')) return 'running'
   if (live === 'working' || live === 'starting') return 'running'
   if (live === 'idle') return 'done'
   return row.running ? 'running' : 'done'

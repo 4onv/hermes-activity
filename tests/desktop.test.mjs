@@ -175,6 +175,28 @@ test('states use live status, preserving fallback on failure', () => {
   assert.equal(h.state({...row,running:false}, {}, {}), 'done')
 })
 
+test('idle conversations stay working while a delegation runs, with waiting taking priority', async () => {
+  const parent = {id:'parent',profile:'p',running:true,updated_at:3,delegations:[{kind:'card',card:'job',state:'running',updated_at:2}]}
+  const other = {id:'other',profile:'p',running:false,updated_at:4,delegations:[]}
+  let status = 'idle'
+  globalThis.activityHost.request = async method => method === 'session.active_list' ? {sessions:[{id:'parent',status}]} : {approvals:[{}]}
+  const fetch = () => h.fetchActivity({rest:async()=>({conversations:[parent,other]})})
+  let rows = (await fetch()).conversations
+  assert.equal(rows[0].state, 'running')
+  let groups = h.viewGroups(rows,h.viewValue({}))
+  assert.deepEqual(groups.map(g=>[g.id,g.rows.map(r=>r.id)]), [['status:running',['parent']],['status:done',['other']]])
+  status = 'waiting'
+  rows = (await fetch()).conversations
+  assert.equal(rows[0].state, 'approval')
+  assert.equal(h.group(rows).waiting.length, 1)
+  status = 'idle'; parent.delegations[0].state = 'done'
+  rows = (await fetch()).conversations
+  groups = h.viewGroups(rows,h.viewValue({}))
+  assert.deepEqual(groups.map(g=>[g.id,g.rows.map(r=>r.id)]), [['status:done',['other','parent']]])
+  parent.running = false; parent.delegations[0].state = 'running'
+  assert.equal((await fetch()).conversations[0].state, 'running')
+})
+
 test('group order and nesting protect waiting, live and cyclic rows', () => {
   const r = (id,state,delegations=[],updated_at=1) => ({id,profile:'p',state,delegations,updated_at})
   const d = id => ({id,profile:'p'})
@@ -320,8 +342,8 @@ test('archive and delete leave tabs untouched and colors are never guessed', asy
 test('release versions agree', async () => {
   const yaml = await readFile(new URL('../plugin.yaml', import.meta.url), 'utf8')
   const manifest = JSON.parse(await readFile(new URL('../dashboard/manifest.json', import.meta.url), 'utf8'))
-  assert.match(yaml, /^version: 0\.5\.1$/m)
-  assert.equal(manifest.version, '0.5.1')
+  assert.match(yaml, /^version: 0\.5\.2$/m)
+  assert.equal(manifest.version, '0.5.2')
 })
 
 test('a change made elsewhere is retried once, any other refusal is reported', async () => {

@@ -8,7 +8,7 @@
 
 Activity is a sidebar pane for [Hermes Desktop](https://hermes-agent.nousresearch.com/docs), showing recent chats, subagents and Kanban cards by status.
 
-![version](https://img.shields.io/badge/version-0.5.1-ffe6cb?labelColor=041c1c)
+![version](https://img.shields.io/badge/version-0.5.2-ffe6cb?labelColor=041c1c)
 ![Hermes](https://img.shields.io/badge/Hermes-1.1.0%2B-ffe6cb?labelColor=041c1c)
 ![platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-ffe6cb?labelColor=041c1c)
 ![license](https://img.shields.io/badge/license-MIT-ffe6cb?labelColor=041c1c)
