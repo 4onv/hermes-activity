@@ -16,6 +16,8 @@ Only the active profile is read by default. To include other profiles, select **
 
 ## Profiles and local installation
 
+The plugin installs as `activity-sidebar`, the name to use with `hermes plugins update` or `remove`.
+
 Install and enable the server plugin in `default` to use **Include all profiles** from any chat. With that option off, Activity asks the profile of the open chat. If the plugin is not enabled there, the pane says so and offers **Include all profiles**. To keep reading one profile only, install the plugin in that profile too:
 
 ```sh
@@ -24,7 +26,7 @@ hermes -p <profile> plugins install Zacaria/hermes-activity --enable
 
 With **Include all profiles** on, Activity asks the `default` profile, which reads every profile on that Hermes server, whichever chat is open.
 
-For development from a local checkout, install the server half with `hermes -p default plugins install file://<absolute-path-to-checkout> --enable`. On the Desktop machine, copy `desktop/plugin.js` to `~/.hermes/desktop-plugins/hermes-activity/plugin.js` and place a `.hermes-package.json` alongside it containing `{"package":"hermes-activity","version":"0.4.1"}`. Enable the Desktop half in Plugins. Keep the server and Desktop halves on the same version. Hermes 1.1.0 or later is required.
+For development from a local checkout, install the server half with `hermes -p default plugins install file://<absolute-path-to-checkout> --enable`. On the Desktop machine, copy `desktop/plugin.js` to `~/.hermes/desktop-plugins/activity-sidebar/plugin.js` and place a `.hermes-package.json` alongside it containing `{"package":"activity-sidebar","version":"0.4.2"}`. Enable the Desktop half in Plugins. Keep the server and Desktop halves on the same version. Hermes 1.1.0 or later is required.
 
 ## Data and privacy
 

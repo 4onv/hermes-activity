@@ -6,7 +6,7 @@ import { join } from 'node:path'
 globalThis.activityHost = {state:{profile:'profile',focusedStoredSessionId:'focused',gatewayProfile:'gatewayProfile'}}
 const source = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
 const stub = x => `data:text/javascript,${encodeURIComponent(x)}`
-const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host=globalThis.activityHost, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>o.queryKey[0]==="hermes-activity"?(globalThis.activityKey=o.queryKey,globalThis.activityQuery||{isLoading:true}):(globalThis.activitySide?.[o.queryKey[0]]||{}), useValue=x=>x==="profile"?globalThis.activityProfile:x==="gatewayProfile"?globalThis.activityGatewayProfile:globalThis.activityFocused||null, CopyButton=()=>{}, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
+const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host=globalThis.activityHost, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>o.queryKey[0]==="activity-sidebar"?(globalThis.activityKey=o.queryKey,globalThis.activityQuery||{isLoading:true}):(globalThis.activitySide?.[o.queryKey[0]]||{}), useValue=x=>x==="profile"?globalThis.activityProfile:x==="gatewayProfile"?globalThis.activityGatewayProfile:globalThis.activityFocused||null, CopyButton=()=>{}, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
 const { default: plugin, activityHelpers: h } = await import(stub(code))
 globalThis.bundles = h.bundles
 // Every node of a rendered tree, with the plugin's own rows expanded.
@@ -36,7 +36,7 @@ test('registers a fixed-header bottom pane and persists the view', () => {
   assert.equal(pane.data.maxHeight, undefined)
   assert.equal(pane.data.collapsible, true)
   const tree = pane.render().type({ctx})
-  assert.equal(tree.props.className, 'portal-sidebar hermes-activity')
+  assert.equal(tree.props.className, 'portal-sidebar activity-sidebar')
   const menu = tree.props.children[0].props.children[1]
   const trigger = menu.props.children[0].props.children
   let dispatched
@@ -83,12 +83,12 @@ test('a 404 names the profile and offers to include all profiles', () => {
       assert.equal(message()[1].props.children, label)
     }
     delete globalThis.activityT
-    assert.deepEqual(globalThis.activityKey, ['hermes-activity','builder'])
+    assert.deepEqual(globalThis.activityKey, ['activity-sidebar','builder'])
     message()[1].props.onClick()
     assert.equal(values.get('view').allProfiles, true)
     assert.deepEqual(values.get('view').status, ['done'])
     assert.match(message()[0], /not enabled in the default profile/)
-    assert.deepEqual(globalThis.activityKey, ['hermes-activity','all'])
+    assert.deepEqual(globalThis.activityKey, ['activity-sidebar','all'])
     assert.equal(message()[1].props.children, 'Retry')
     globalThis.activityQuery = {data:{conversations:[],errors:[],failed:[],now:3}}
     pane.render().type({ctx}).props.children[2].props.children[4].props.children[1].props.onClick()
@@ -111,7 +111,7 @@ test('header omits the summary while group count and host background remain', ()
     assert.equal(heading.props.children[0].props.children, 'Working')
     assert.equal(heading.props.children[2].props.children, '2')
     assert.match(tree.props.className, /\bportal-sidebar\b/)
-    assert.doesNotMatch(style.textContent.match(/\.hermes-activity \{[^}]+\}/)[0], /background/)
+    assert.doesNotMatch(style.textContent.match(/\.activity-sidebar \{[^}]+\}/)[0], /background/)
     assert.doesNotMatch(style.textContent, /prefers-reduced-motion/)
   } finally { delete globalThis.activityQuery }
 })
@@ -140,7 +140,7 @@ test('host tree adopts the new identity once, without overriding later moves', {
   let pane
   globalThis.document = {createElement:()=>({remove(){}}), head:{appendChild(){}}, documentElement:{style:{removeProperty(){}}}}
   plugin.register({i18n:{register(){},t:()=>'Activity'}, register:p=>pane=p, onDispose(){}})
-  const old = 'hermes-activity:pane', id = `${plugin.id}:${pane.id}`
+  const old = 'activity-sidebar:pane', id = `${plugin.id}:${pane.id}`
   let tree = model.split('row', [model.split('column', [model.group([old], {minimized:true}), model.group(['sessions'], {id:'sessions'})]), model.group(['workspace'])])
   const adopt = tree => {
     if (model.allPaneIds(tree).includes(id)) return tree
@@ -264,9 +264,9 @@ test('the new chat line follows the open chat and groups other than status get a
     await byClass(byStatus,'portal-new-session-main')[0].props.onClick()
     assert.deepEqual(calls.splice(0), [['offline','Could not create the chat.']])
     globalThis.activityFocused = 'older'
-    globalThis.activitySide = {'hermes-activity-chat':{isLoading:true}}
+    globalThis.activitySide = {'activity-sidebar-chat':{isLoading:true}}
     assert.equal(line(mount().render()), 'New chat')
-    globalThis.activitySide = {'hermes-activity-chat':{data:{project:{id:'z',name:'Zoo'}}}}
+    globalThis.activitySide = {'activity-sidebar-chat':{data:{project:{id:'z',name:'Zoo'}}}}
     assert.equal(line(mount().render()), 'New chatZoo · writing')
     globalThis.activityProfile = 'default'; globalThis.activityFocused = null
     const none = mount().render()

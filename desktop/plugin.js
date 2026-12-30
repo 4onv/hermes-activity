@@ -10,7 +10,7 @@ const english = (key,...args) => typeof bundles.en[key] === 'function' ? bundles
 Object.assign(bundles.en, {openTab:'Open in new tab', newWindow:'New window', copyId:'Copy ID', copyError:'Could not copy the ID.'})
 Object.assign(bundles.fr, {openTab:'Ouvrir dans un nouvel onglet', newWindow:'Nouvelle fenêtre', copyId:'Copier l’identifiant', copyError:'Impossible de copier l’identifiant.'})
 
-const ID = 'hermes-activity'
+const ID = 'activity-sidebar'
 const num = t => new Intl.NumberFormat(t('locale'), {notation:'compact', maximumFractionDigits:1})
 const key = r => `${r.profile}\u0000${r.id}`
 const waiting = s => s === 'question' || s === 'approval'
@@ -159,7 +159,7 @@ function Pane({ctx}) {
   const [view,setView] = useState(()=>viewValue(ctx.storage.get('view',defaults)))
   const [limits,setLimits] = useState({})
   const focused = useValue(host.state.focusedStoredSessionId)
-  const query = useQuery({queryKey:['hermes-activity',view.allProfiles ? 'all' : profile], queryFn:()=>fetchActivity(ctx,view.allProfiles), refetchInterval:5000})
+  const query = useQuery({queryKey:['activity-sidebar',view.allProfiles ? 'all' : profile], queryFn:()=>fetchActivity(ctx,view.allProfiles), refetchInterval:5000})
   const missing = query.data?.missing, data = missing ? undefined : query.data, rows = data?.conversations || []
   const groups = viewGroups(rows,view,data?.projects || [],t)
   const at = focused || `draft:${profile}`, row = rows.find(r=>r.id === focused)
@@ -167,10 +167,10 @@ function Pane({ctx}) {
   useEffect(()=>setPick(p=>p?.at === at ? p : null),[at])
   const picked = pick?.at === at ? pick : null
   // Chats outside the list: older than 24 hours, or without a first message.
-  const chat = useQuery({queryKey:['hermes-activity-chat',profile,focused], queryFn:()=>host.request('session.info',{session_id:focused,profile}), enabled:!!focused && !row && !picked && !query.isLoading, retry:3})
+  const chat = useQuery({queryKey:['activity-sidebar-chat',profile,focused], queryFn:()=>host.request('session.info',{session_id:focused,profile}), enabled:!!focused && !row && !picked && !query.isLoading, retry:3})
   const target = picked || {profile, project:(row ? row.project : focused && chat.data?.project?.id) || ''}
-  const known = useQuery({queryKey:['hermes-activity-projects',target.profile], queryFn:()=>host.request('projects.list',{profile:target.profile}), refetchInterval:60000})
-  const agents = useQuery({queryKey:['hermes-activity-profiles'], queryFn:()=>host.profiles.list(), refetchInterval:60000})
+  const known = useQuery({queryKey:['activity-sidebar-projects',target.profile], queryFn:()=>host.request('projects.list',{profile:target.profile}), refetchInterval:60000})
+  const agents = useQuery({queryKey:['activity-sidebar-profiles'], queryFn:()=>host.profiles.list(), refetchInterval:60000})
   const available = (known.data?.projects || []).filter(p=>!p.archived)
   const projectName = id => id ? [...available,...(data?.projects || []),chat.data?.project,picked?.named].find(p=>p?.id === id)?.name || id : t('noProject')
   const targetReady = !(focused && !row && !picked && (query.isLoading || chat.isLoading)) && (!target.project || projectName(target.project) !== target.project || !known.isLoading)
@@ -207,7 +207,7 @@ function Pane({ctx}) {
     const label = t('newChatIn',view.grouping === 'project' ? g.label : projectName(to.project),to.profile)
     return jsx(Tip,{label,children:jsx('button',{type:'button',className:'portal-section-action','aria-label':label,'aria-busy':creating === g.id,onClick:()=>(view.grouping === 'project' || targetReady) && create(to,g.id),children:jsx(Codicon,{name:creating === g.id ? 'loading' : 'add',spinning:creating === g.id})})})
   }
-  return jsxs('div',{className:'portal-sidebar hermes-activity',children:[jsxs('div',{className:'activity-head',children:[jsx('div',{className:'portal-sidebar-brand',children:jsx('div',{className:'portal-sidebar-wordmark',children:t('activity')})}),menu]}),newChat,jsxs('div',{className:'activity-scroll',children:[
+  return jsxs('div',{className:'portal-sidebar activity-sidebar',children:[jsxs('div',{className:'activity-head',children:[jsx('div',{className:'portal-sidebar-brand',children:jsx('div',{className:'portal-sidebar-wordmark',children:t('activity')})}),menu]}),newChat,jsxs('div',{className:'activity-scroll',children:[
     query.isLoading && !query.data && [0,1,2].map(i=>jsxs('div',{className:'placeholder',children:[jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'}),jsx(Skeleton,{className:'skeleton'})]},i)),
     (missing || query.isError) && jsxs('div',{className:'message',children:[missing ? t('notLoaded',view.allProfiles ? 'default' : profile || 'default') : data ? t('updateError') : t('readError'),missing && !view.allProfiles ? jsx('button',{type:'button',onClick:()=>save({...view,allProfiles:true,profile:[]}),children:t('allProfiles')}) : jsx('button',{type:'button',onClick:()=>query.refetch(),children:t('retry')})]}),
     data && data.errors.length > 0 && jsx('div',{className:'message',children:t('incomplete',data.errors.join(', '))}),
@@ -217,28 +217,28 @@ function Pane({ctx}) {
   ]})]})
 }
 const css = `
-.hermes-activity {display:flex;flex-direction:column;color:var(--ui-text-primary)}
-.hermes-activity .activity-head {display:flex;flex:none;justify-content:space-between;gap:var(--portal-sidebar-action-gap, 8px);padding:8px var(--portal-sidebar-head-end, 16px)}
-.hermes-activity .portal-new-session {margin:0 var(--portal-sidebar-gutter, 16px) 4px}
-.hermes-activity .portal-new-session > button,.hermes-activity .portal-section-action {display:flex;align-items:center;cursor:pointer}
-.hermes-activity .portal-new-session-main {padding-block:6px;text-align:start}
-.hermes-activity .portal-section-action {justify-content:center;flex:none}
-.hermes-activity :is(.portal-new-session > button,.portal-section-action):focus-visible {outline:2px solid var(--ui-accent);outline-offset:-2px}
-.hermes-activity .activity-state {display:grid;place-items:center;width:100%;height:100%}
-.hermes-activity .portal-session-row:not(:has(.meta)) {align-items:center;min-height:0}
-.hermes-activity .activity-scroll {min-height:0;overflow-y:auto;padding:0 var(--portal-sidebar-gutter, 16px)}
-.hermes-activity .portal-session-row {height:auto;padding-block:5px;align-items:flex-start}
-.hermes-activity .lines {display:flex;flex:1;min-width:0;flex-direction:column}
-.hermes-activity .portal-session-title,.hermes-activity .meta {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hermes-activity .meta,.hermes-activity .message,.hermes-activity .more {color:var(--portal-sidebar-meta, var(--ui-text-tertiary));font-size:var(--portal-type-meta-size, 12px)}
-.hermes-activity .meta.metrics {white-space:normal}
-.hermes-activity .metric {display:inline-flex;align-items:center;gap:3px}
-.hermes-activity .metric svg {width:12px;height:12px}
-.hermes-activity .activity-blocked {background:var(--ui-red, var(--ui-accent))}
-.hermes-activity .sub {margin-left:18px;border-left:1px solid var(--ui-stroke-tertiary)}
-.hermes-activity .more,.hermes-activity .message {padding:6px}
-.hermes-activity .message button {text-decoration:underline}
-.hermes-activity .placeholder {padding:6px}.hermes-activity .skeleton {height:10px;margin:4px 0;width:75%}
+.activity-sidebar {display:flex;flex-direction:column;color:var(--ui-text-primary)}
+.activity-sidebar .activity-head {display:flex;flex:none;justify-content:space-between;gap:var(--portal-sidebar-action-gap, 8px);padding:8px var(--portal-sidebar-head-end, 16px)}
+.activity-sidebar .portal-new-session {margin:0 var(--portal-sidebar-gutter, 16px) 4px}
+.activity-sidebar .portal-new-session > button,.activity-sidebar .portal-section-action {display:flex;align-items:center;cursor:pointer}
+.activity-sidebar .portal-new-session-main {padding-block:6px;text-align:start}
+.activity-sidebar .portal-section-action {justify-content:center;flex:none}
+.activity-sidebar :is(.portal-new-session > button,.portal-section-action):focus-visible {outline:2px solid var(--ui-accent);outline-offset:-2px}
+.activity-sidebar .activity-state {display:grid;place-items:center;width:100%;height:100%}
+.activity-sidebar .portal-session-row:not(:has(.meta)) {align-items:center;min-height:0}
+.activity-sidebar .activity-scroll {min-height:0;overflow-y:auto;padding:0 var(--portal-sidebar-gutter, 16px)}
+.activity-sidebar .portal-session-row {height:auto;padding-block:5px;align-items:flex-start}
+.activity-sidebar .lines {display:flex;flex:1;min-width:0;flex-direction:column}
+.activity-sidebar .portal-session-title,.activity-sidebar .meta {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.activity-sidebar .meta,.activity-sidebar .message,.activity-sidebar .more {color:var(--portal-sidebar-meta, var(--ui-text-tertiary));font-size:var(--portal-type-meta-size, 12px)}
+.activity-sidebar .meta.metrics {white-space:normal}
+.activity-sidebar .metric {display:inline-flex;align-items:center;gap:3px}
+.activity-sidebar .metric svg {width:12px;height:12px}
+.activity-sidebar .activity-blocked {background:var(--ui-red, var(--ui-accent))}
+.activity-sidebar .sub {margin-left:18px;border-left:1px solid var(--ui-stroke-tertiary)}
+.activity-sidebar .more,.activity-sidebar .message {padding:6px}
+.activity-sidebar .message button {text-decoration:underline}
+.activity-sidebar .placeholder {padding:6px}.activity-sidebar .skeleton {height:10px;margin:4px 0;width:75%}
 `
 export default {id:ID,name:'Activity',register(ctx) {
   ctx.i18n.register(bundles)
