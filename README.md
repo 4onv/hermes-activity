@@ -8,7 +8,7 @@
 
 Activity is a sidebar pane for [Hermes Desktop](https://hermes-agent.nousresearch.com/docs), showing recent chats, subagents and Kanban cards by status.
 
-![version](https://img.shields.io/badge/version-0.4.0-ffe6cb?labelColor=041c1c)
+![version](https://img.shields.io/badge/version-0.4.1-ffe6cb?labelColor=041c1c)
 ![Hermes](https://img.shields.io/badge/Hermes-1.1.0%2B-ffe6cb?labelColor=041c1c)
 ![platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-ffe6cb?labelColor=041c1c)
 ![license](https://img.shields.io/badge/license-MIT-ffe6cb?labelColor=041c1c)
@@ -37,6 +37,8 @@ In Hermes Desktop, enable the Desktop half in **Plugins**. Activity appears in t
 
 Recent conversations are grouped as **Waiting for you**, **Working** and **Recently finished**. Each row can show the profile, status, age, model, turns and tokens.
 
+Click a conversation to focus it if already open, or open it in the main chat. Right-click for opening in a tab or copying its ID; a new window is also available for the gateway's current profile. [Available actions and limitations](docs/details.md#conversations-and-view-settings).
+
 <img src="docs/img/waiting-for-you.png" alt="Activity groups a conversation waiting for an answer above working conversations" width="100%">
 
 ### Follow delegations under their chat
@@ -58,7 +60,7 @@ Use **Filters** to group, sort and filter the list, show or hide detail lines, a
 ## Data and privacy
 
 - **Reads:** the active profile's session database; other profiles' session databases only with **Include all profiles** on. It also reads shared Kanban databases and the project database. These databases are opened read-only.
-- **Writes:** view preferences to Desktop plugin storage.
+- **Writes:** view preferences to Desktop plugin storage; a conversation ID to the system clipboard when you choose Copy ID.
 - **Calls:** the connected Hermes server for live status, approvals, projects and chat creation; Desktop opens selected sessions. The plugin makes no third-party network calls.
 
 [Exactly what Activity reads and calls](docs/details.md#data-and-privacy), including how profile selection works.

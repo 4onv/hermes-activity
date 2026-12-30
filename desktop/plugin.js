@@ -1,4 +1,4 @@
-import { host, usePluginI18n, useQuery, useValue, RowButton, SidebarRowLead, Codicon, Tip, Skeleton, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuCheckboxItem } from '@hermes/plugin-sdk'
+import { host, usePluginI18n, useQuery, useValue, CopyButton, RowButton, SidebarRowLead, Codicon, Tip, Skeleton, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuCheckboxItem } from '@hermes/plugin-sdk'
 import { useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
@@ -7,6 +7,8 @@ const bundles = {
   fr: {locale:'fr-FR', activity:'Activité', unknownModel:'modèle inconnu', turnsMissing:'tours non mesurés', tokensMissing:'tokens non mesurés', turnCount:(n,c)=>`${n} ${c===1?'tour':'tours'}`, justNow:'à l’instant', minutesAgo:n=>`il y a ${n} min`, hoursAgo:n=>`il y a ${n} h`, waitingCount:n=>`${n} à toi`, workingCount:n=>`${n} au travail`, nothingRunning:'rien en cours', groupWaiting:'T’attend', groupRunning:'Au travail', groupDone:'Terminé récemment', noProject:'Sans projet', untitled:'Discussion sans titre', subagent:'sous-agent', model:'Modèle', notMeasured:'non mesuré', turnsTooltip:'Tours (appels au modèle)', delegations:(n,c)=>`${n} délégation${c===1?'':'s'}`, openError:'Impossible d’ouvrir cette conversation.', filters:'Filtres', grouping:'Regroupement', status:'Statut', project:'Projet', profile:'Profil', sort:'Tri', updated:'Mis à jour', created:'Créé', done:'Terminé', expandAll:'Tout déplier', collapseAll:'Tout replier', reset:'Réinitialiser', allProfiles:'Inclure tous les profils', updateError:'Mise à jour impossible · ', notLoaded:p=>`Activité n’est pas activé dans le profil ${p}. `, readError:'Impossible de lire l’activité. ', retry:'Réessayer', incomplete:x=>`Lecture incomplète : ${x}`, statusError:x=>`Impossible de savoir quelles conversations t’attendent (${x}).`, noFiltered:'Aucune conversation avec ces filtres. ', noRecent:'Aucune conversation depuis 24 heures.', showNext:'Afficher les suivantes', showMore:n=>`Afficher ${n} de plus`, state_question:'te pose une question', state_approval:'attend ton approbation', state_running:'au travail', state_done:'terminé', state_waiting:'à toi', state_blocked:'bloquée', state_review:'en relecture', state_ready:'à faire', state_todo:'à faire', state_scheduled:'mise de côté', state_triage:'à trier', cardDone:'terminée', newChat:'Nouvelle conversation', newChatIn:(p,a)=>`Nouvelle conversation dans ${p} · ${a}`, chooseTarget:'Choisir le projet et le profil', createError:'Impossible de créer la conversation.', projectMissing:(p,a)=>`${p} n’est pas disponible dans le profil ${a}. Choisis un autre projet ou un autre profil.`, show:'Afficher', statusLine:'Statut et ancienneté', modelLine:'Modèle et tokens'}
 }
 const english = (key,...args) => typeof bundles.en[key] === 'function' ? bundles.en[key](...args) : bundles.en[key] || key
+Object.assign(bundles.en, {openTab:'Open in new tab', newWindow:'New window', copyId:'Copy ID', copyError:'Could not copy the ID.'})
+Object.assign(bundles.fr, {openTab:'Ouvrir dans un nouvel onglet', newWindow:'Nouvelle fenêtre', copyId:'Copier l’identifiant', copyError:'Impossible de copier l’identifiant.'})
 
 const ID = 'hermes-activity'
 const num = t => new Intl.NumberFormat(t('locale'), {notation:'compact', maximumFractionDigits:1})
@@ -80,7 +82,7 @@ async function fetchActivity(ctx, allProfiles=false) {
   }))
   return {...data, failed, conversations:data.conversations.map(r=>({...r,state:state(r,active,approvals)}))}
 }
-function open(row, t) { Promise.resolve().then(()=>host.openSession(row.id,{profile:row.profile})).catch(e=>host.notifyError(e,t('openError'))) }
+function open(row, t, intent='in-place') { return Promise.resolve().then(()=>host.openSession(row.id,{profile:row.profile,intent})).catch(e=>host.notifyError(e,t('openError'))) }
 async function createChat({project, profile}, name, t=english) {
   if (!project) { await host.newChat(profile); return null }
   const {projects} = await host.request('projects.list', {profile})
@@ -125,6 +127,7 @@ export const activityHelpers = { state, group, model, usage, filterRows, sortRow
 const dot = s => waiting(s) || s === 'waiting' ? 'size-1.5 rounded-full bg-ds-warning' : s === 'running' ? 'size-1.5 rounded-full bg-(--ui-accent)' : s === 'blocked' ? 'size-1.5 rounded-full activity-blocked' : 'size-1 rounded-full bg-(--ui-text-quaternary)'
 function Entry({row, now, focused, show, delegation=false}) {
   const t = usePluginI18n(ID)
+  const gatewayProfile = useValue(host.state.gatewayProfile)
   const [expanded, setExpanded] = useState(false)
   const isCard = delegation && row.kind === 'card'
   const text = t((isCard && row.state === 'done') ? 'cardDone' : `state_${row.state}`)
@@ -135,7 +138,15 @@ function Entry({row, now, focused, show, delegation=false}) {
   const point = jsx('span',{className:dot(row.state),'aria-hidden':true})
   const content = [jsx(SidebarRowLead,{children:show.status ? point : jsx(Tip,{label:stateLabel,children:jsx('span',{className:'activity-state',role:'img','aria-label':stateLabel,children:point})})}),jsxs('span',{className:'lines',children:[jsx('span',{className:'portal-session-title',title,children:title}),show.status && jsx('span',{className:'meta',children:second}),show.model && (!delegation || row.model) && jsxs('span',{className:'meta metrics',children:[metric('chip',t('model'),row.model ? model(row.model,t) : t('notMeasured')),' · ',metric('comment-discussion',t('turnsTooltip'),row.calls == null ? t('notMeasured') : num(t).format(row.calls)),' · ',row.tokens == null || (row.calls > 0 && !row.tokens) ? t('tokensMissing') : `${num(t).format(row.tokens)}\u00a0tokens`]})]})]
   const ds = row.delegations || []
-  return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? jsxs(RowButton,{className:'portal-session-row','aria-current':focused === row.id ? 'page' : undefined,onClick:()=>open(row,t),children:content}) : jsxs('div',{className:'portal-session-row',children:content})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${t('delegations',num(t).format(ds.length),ds.length)} · ${summary(ds,t)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,show,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
+  const button = jsxs(RowButton,{className:'portal-session-row','aria-current':focused === row.id ? 'page' : undefined,onClick:()=>open(row,t),children:content})
+  const menu = jsxs(ContextMenu,{children:[jsx(ContextMenuTrigger,{asChild:true,children:button}),jsxs(ContextMenuContent,{children:[
+    jsxs(ContextMenuItem,{onSelect:()=>open(row,t,'tab'),children:[jsx(Codicon,{name:'browser',size:'0.875rem'}),jsx('span',{children:t('openTab')})]}),
+    // shortcut: the SDK drops the owner route for window opens, omit other profiles until it forwards it.
+    row.profile && row.profile === gatewayProfile && jsxs(ContextMenuItem,{onSelect:()=>open(row,t,'window'),children:[jsx(Codicon,{name:'link-external',size:'0.875rem'}),jsx('span',{children:t('newWindow')})]}),
+    jsx(ContextMenuSeparator,{}),
+    jsx(CopyButton,{appearance:'context-menu-item',errorMessage:t('copyError'),iconClassName:'size-3.5 text-current',label:t('copyId'),onCopyError:e=>host.notifyError(e,t('copyError')),text:row.id})
+  ]})]})
+  return jsxs('div',{children:[jsx('div',{className:'portal-session-item',children:row.id ? menu : jsxs('div',{className:'portal-session-row',children:content})}),ds.length > 0 && jsxs('div',{className:'sub',children:[jsxs('button',{className:'more',type:'button','aria-expanded':expanded,onClick:()=>setExpanded(!expanded),children:[jsx(Codicon,{name:expanded ? 'chevron-down' : 'chevron-right'}),` ${t('delegations',num(t).format(ds.length),ds.length)} · ${summary(ds,t)}`]}),expanded && ds.map((d,i)=>jsx(Entry,{row:d,now,focused,show,delegation:true},`${d.kind}-${d.id || d.card}-${i}`))]})]})
 }
 function ActivityTitle() {
   const t = usePluginI18n(ID)

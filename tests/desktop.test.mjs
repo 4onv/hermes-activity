@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-globalThis.activityHost = {state:{profile:'profile',focusedStoredSessionId:'focused'}}
+globalThis.activityHost = {state:{profile:'profile',focusedStoredSessionId:'focused',gatewayProfile:'gatewayProfile'}}
 const source = await readFile(new URL('../desktop/plugin.js', import.meta.url), 'utf8')
 const stub = x => `data:text/javascript,${encodeURIComponent(x)}`
-const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host=globalThis.activityHost, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>o.queryKey[0]==="hermes-activity"?(globalThis.activityKey=o.queryKey,globalThis.activityQuery||{isLoading:true}):(globalThis.activitySide?.[o.queryKey[0]]||{}), useValue=x=>x==="profile"?globalThis.activityProfile:globalThis.activityFocused||null, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
+const code = source.replace("'@hermes/plugin-sdk'", `'${stub('export const host=globalThis.activityHost, usePluginI18n=()=>globalThis.activityT || ((k,...a)=>{const v=globalThis.bundles.en[k];return typeof v==="function"?v(...a):v||k}), useQuery=o=>o.queryKey[0]==="hermes-activity"?(globalThis.activityKey=o.queryKey,globalThis.activityQuery||{isLoading:true}):(globalThis.activitySide?.[o.queryKey[0]]||{}), useValue=x=>x==="profile"?globalThis.activityProfile:x==="gatewayProfile"?globalThis.activityGatewayProfile:globalThis.activityFocused||null, CopyButton=()=>{}, RowButton=()=>{}, SidebarRowLead=()=>{}, Codicon=()=>{}, Tip=()=>{}, Skeleton=()=>{}, ContextMenu=()=>{}, ContextMenuTrigger=()=>{}, ContextMenuContent=()=>{}, ContextMenuItem=()=>{}, ContextMenuSeparator=()=>{}, ContextMenuSub=()=>{}, ContextMenuSubTrigger=()=>{}, ContextMenuSubContent=()=>{}, ContextMenuCheckboxItem=()=>{}')}'`).replace("'react'", `'${stub('export const useState=v=>[typeof v==="function"?v():v,()=>{}], useEffect=()=>{}, useRef=()=>({})')}'`).replace("'react/jsx-runtime'", `'${stub('export const jsx=(type,props)=>({type,props}), jsxs=jsx')}'`)
 const { default: plugin, activityHelpers: h } = await import(stub(code))
 globalThis.bundles = h.bundles
 // Every node of a rendered tree, with the plugin's own rows expanded.
@@ -198,6 +198,43 @@ test('locale bundles format numbers and durations and saved scope is explicit', 
 const shop = {id:'s',name:'Shop',primary_path:'/w/shop'}
 const rows = [{id:'one',profile:'writing',project:'s',title:'One',model:'m',calls:1,tokens:5,state:'running',updated_at:2,delegations:[{id:'sub',kind:'subagent',title:'Sub',model:'m',calls:1,tokens:5,state:'done',updated_at:1}]},{id:'two',profile:'default',project:null,title:'Two',state:'done',updated_at:1}]
 const loaded = {data:{conversations:rows,projects:[shop],errors:[],failed:[],now:3}}
+
+test('thread menu and single click send the requested host options', async () => {
+  const calls = []
+  Object.assign(globalThis.activityHost, {openSession:async (id,options)=>calls.push(['open',id,options]), notifyError:(e,label)=>calls.push(['error',e.message,label])})
+  globalThis.activityQuery = loaded
+  globalThis.activityGatewayProfile = 'writing'
+  try {
+    for (const locale of ['en','fr']) {
+      globalThis.activityT = (k,...a) => {const v=h.bundles[locale][k];return typeof v === 'function' ? v(...a) : v}
+      const tree = mount({open:{'status:done':true}}).render()
+      const row = byClass(tree,'portal-session-row')[0]
+      await row.props.onClick()
+      for (const [label,icon] of [[h.bundles[locale].openTab,'browser'],[h.bundles[locale].newWindow,'link-external']]) {
+        const action = item(tree,label)
+        assert.equal(action.props.children[0].props.name,icon)
+        assert.equal(action.props.children[0].props.size,'0.875rem')
+        await action.props.onSelect()
+      }
+      const copy = nodes(tree).find(n=>n.type?.name === 'CopyButton')
+      assert.deepEqual([copy.props.appearance,copy.props.iconClassName,copy.props.label,copy.props.text], ['context-menu-item','size-3.5 text-current',h.bundles[locale].copyId,'one'])
+      assert.deepEqual(calls.splice(0), [
+        ['open','one',{profile:'writing',intent:'in-place'}],
+        ['open','one',{profile:'writing',intent:'tab'}],
+        ['open','one',{profile:'writing',intent:'window'}]
+      ])
+      const other = byClass(tree,'portal-session-item')[1]
+      assert.equal(item(other,h.bundles[locale].newWindow),undefined)
+      await item(other,h.bundles[locale].openTab).props.onSelect()
+      assert.deepEqual(calls.splice(0), [['open','two',{profile:'default',intent:'tab'}]])
+    }
+    nodes(mount().render()).find(n=>n.type?.name === 'CopyButton').props.onCopyError(new Error('denied'))
+    assert.deepEqual(calls.splice(0), [['error','denied',h.bundles.fr.copyError]])
+    globalThis.activityHost.openSession = async()=>{throw new Error('offline')}
+    await byClass(mount().render(),'portal-session-row')[0].props.onClick()
+    assert.deepEqual(calls, [['error','offline',h.bundles.fr.openError]])
+  } finally { delete globalThis.activityT; delete globalThis.activityQuery; delete globalThis.activityGatewayProfile }
+})
 
 test('a chat is created in the target profile, and in the project only when that profile has it', async () => {
   const calls = []
