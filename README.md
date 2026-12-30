@@ -1,32 +1,70 @@
+<div align="center">
+
+<img src="docs/banner.png" alt="Activity for Hermes Desktop" width="100%">
+
 # Activity
 
-A Hermes Desktop pane for recent conversations and delegations.
+**See your conversations and their delegations in one place.**
 
-## Activity
+Activity is a sidebar pane for [Hermes Desktop](https://hermes-agent.nousresearch.com/docs), showing recent chats, subagents and Kanban cards by status.
 
-The pane groups conversations from the last 24 hours by status, with subagents and Kanban cards. Rows show profile, status, age, model, turns (model calls) and tokens (input, output and cache). Unavailable values are marked as not measured.
+![version](https://img.shields.io/badge/version-0.4.0-ffe6cb?labelColor=041c1c)
+![Hermes](https://img.shields.io/badge/Hermes-1.1.0%2B-ffe6cb?labelColor=041c1c)
+![platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-ffe6cb?labelColor=041c1c)
+![license](https://img.shields.io/badge/license-MIT-ffe6cb?labelColor=041c1c)
 
-**New chat**, under the title, shows the project and profile of the open chat and creates the next one there. Its arrow picks another project or profile. Grouped by project or by profile, each group also has a **+**: a project's + uses the profile of the group's first chat, a profile's + keeps the current project. The project must be available in the target profile; otherwise Activity says so and creates nothing. A chat appears in the list after its first message.
+[Install](#install) · [Features](#features) · [Video](docs/activity-demo.mp4) · [Details](docs/details.md) · [Data and privacy](#data-and-privacy)
 
-Use Filters to group, sort and filter the list. Under **Show**, *Status and time* and *Model and tokens* hide or show each detail line; with the status line hidden, the colored dot names the status in its tooltip. Only the active profile is read by default. To include other profiles, open Filters and select **Include all profiles**. This choice is saved until you turn it off; resetting the view keeps it. Grouping, sorting, filters, visible lines and expanded groups are also saved in Desktop plugin storage; **Reset** restores the default view.
-
-## Data and privacy
-
-The server reads the active profile's `state.db` (sessions and timestamps of recent messages). With **Include all profiles** enabled, it also reads other profiles' `state.db` files. It reads shared Kanban databases for linked cards and workspace-to-project mappings, and `projects.db` for project names and folders. These databases are opened read-only. The Desktop plugin calls Hermes `session.active_list` and `approval.pending` for displayed running conversations, and `openSession` when a conversation is selected. For New chat it reads the profile names, the target profile's projects (`projects.list`) and, when the open chat is not in the list, its project (`session.info`); creating a chat calls `session.create` with the project and its folder, or Desktop's own new chat without a project. Requests go to the connected Hermes server; this plugin makes no third-party network calls. View preferences are written to Desktop plugin storage.
+</div>
 
 ## Install
 
-Install the server plugin from your local checkout: `hermes -p default plugins install file://<absolute-path-to-checkout> --enable`. One installation in the `default` profile is enough to use **Include all profiles** from any chat.
-
-- **Include all profiles** off: Activity asks the profile of the open chat. If the plugin is not enabled there, the pane says so and offers **Include all profiles**. To keep reading one profile only, install the plugin in that profile with `hermes -p <profile> plugins install file://<absolute-path-to-checkout> --enable`.
-- **Include all profiles** on: Activity asks the `default` profile, which reads every profile on that Hermes server, whichever chat is open.
-
-On the Desktop machine, copy `desktop/plugin.js` to `~/.hermes/desktop-plugins/hermes-activity/plugin.js` and place a `.hermes-package.json` alongside it containing `{"package":"hermes-activity","version":"0.4.0"}`. Enable the Desktop half in Plugins. Keep the server and Desktop halves on the same version. Hermes 1.1.0 or later is required.
-
-## Tests
+Requires Hermes 1.1.0 or later.
 
 ```sh
-# From a Python environment with pytest and fastapi; hermes_sdk comes from the Hermes checkout
-PYTHONPATH=<path-to-hermes-agent> python -m pytest -q tests
-node --test tests/desktop.test.mjs
+hermes plugins install Zacaria/hermes-activity --enable
 ```
+
+In Hermes Desktop, enable the Desktop half in **Plugins**. Activity appears in the Chats sidebar. Install the server plugin in `default` to use **Include all profiles** from any chat; [profile-specific installation and local development](docs/details.md#profiles-and-local-installation) are also supported.
+
+## Features
+
+<a href="docs/activity-demo.mp4"><img src="docs/img/demo.gif" alt="Comparison of the chat sidebars and Activity's delegation details; opens the full video" width="100%"></a>
+
+<sub>The video and screenshots use fictional demo data. <a href="docs/activity-demo.mp4">Watch the full video</a>.</sub>
+
+### See what needs your attention
+
+Recent conversations are grouped as **Waiting for you**, **Working** and **Recently finished**. Each row can show the profile, status, age, model, turns and tokens.
+
+<img src="docs/img/waiting-for-you.png" alt="Activity groups a conversation waiting for an answer above working conversations" width="100%">
+
+### Follow delegations under their chat
+
+Expand a conversation to see its subagents and linked Kanban cards, with their status and available model, turn and token counts.
+
+<img src="docs/img/delegations.png" alt="An expanded conversation showing its working subagents" width="100%">
+
+### Start in the right project
+
+**New chat** starts in the open chat's project and profile. Use its arrow to choose another project or profile. When grouped by project or profile, a **+** starts a chat for that group.
+
+### Choose what you see
+
+Use **Filters** to group, sort and filter the list, show or hide detail lines, and select **Include all profiles**. By default, Activity reads only the active profile. Your view choices are saved in Desktop.
+
+<img src="docs/img/recently-finished.png" alt="Recently finished conversations in the Activity sidebar" width="100%">
+
+## Data and privacy
+
+- **Reads:** the active profile's session database; other profiles' session databases only with **Include all profiles** on. It also reads shared Kanban databases and the project database. These databases are opened read-only.
+- **Writes:** view preferences to Desktop plugin storage.
+- **Calls:** the connected Hermes server for live status, approvals, projects and chat creation; Desktop opens selected sessions. The plugin makes no third-party network calls.
+
+[Exactly what Activity reads and calls](docs/details.md#data-and-privacy), including how profile selection works.
+
+## Tests and contribution
+
+Run the [Python and Desktop tests](docs/details.md#tests). Issues and pull requests are welcome.
+
+[MIT license](LICENSE)
