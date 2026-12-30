@@ -25,6 +25,8 @@ Requires Hermes 1.1.0 or later.
 hermes plugins install Zacaria/hermes-activity --enable
 ```
 
+If you installed it without `--enable`, run `hermes plugins enable activity-sidebar`.
+
 In Hermes Desktop, enable the Desktop half in **Plugins**. Activity appears in the Chats sidebar. Install the server plugin in `default` to use **Include all profiles** from any chat; [profile-specific installation and local development](docs/details.md#profiles-and-local-installation) are also supported.
 
 ## Features
