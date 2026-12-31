@@ -11,7 +11,7 @@ const english = (key,...args) => typeof bundles.en[key] === 'function' ? bundles
 Object.assign(bundles.en, {projectsOf:p=>`${p} projects`, removeProject:'Remove from project', removedProject:'Removed from project.'})
 Object.assign(bundles.fr, {projectsOf:p=>`Projets de ${p}`, removeProject:'Retirer du projet', removedProject:'Retirée du projet.'})
 Object.assign(bundles.en, {groupBlocked:'Blocked', groupUnread:'Finished, unread', groupDone:'Finished, read', state_unread:'finished, unread', state_done:'finished, read', blockedCount:n=>`${n} blocked`, unreadCount:n=>`${n} finished, unread`, readCount:n=>`${n} finished, read`})
-Object.assign(bundles.fr, {groupBlocked:'Bloquées', groupUnread:'Finies, non lues', groupDone:'Finies, lues', state_unread:'finie, non lue', state_done:'finie, lue', blockedCount:n=>`${n} bloquées`, unreadCount:n=>`${n} finies, non lues`, readCount:n=>`${n} finies, lues`})
+Object.assign(bundles.fr, {groupBlocked:'Bloquées', groupUnread:'Finies, non lues', groupDone:'Finies, lues', state_unread:'finie, non lue', state_done:'finie, lue', blockedCount:(n,c)=>`${n} bloquée${c===1?'':'s'}`, unreadCount:(n,c)=>`${n} finie${c===1?'':'s'}, non lue${c===1?'':'s'}`, readCount:(n,c)=>`${n} finie${c===1?'':'s'}, lue${c===1?'':'s'}`})
 
 const ID = 'activity-sidebar'
 const num = t => new Intl.NumberFormat(t('locale'), {notation:'compact', maximumFractionDigits:1})
@@ -56,7 +56,7 @@ function age(t, now, tr) {
   return minutes < 1 ? tr('justNow') : minutes < 60 ? tr('minutesAgo', num(tr).format(minutes)) : tr('hoursAgo', num(tr).format(Math.floor(minutes/60)))
 }
 function summary(rows, t) {
-  return ranks.map((id,i)=>{const count=rows.filter(row=>bucket(row)===id).length; return count && t(['waitingCount','workingCount','blockedCount','unreadCount','readCount'][i],num(t).format(count))}).filter(Boolean).join(' · ') || t('nothingRunning')
+  return ranks.map((id,i)=>{const count=rows.filter(row=>bucket(row)===id).length; return count && t(['waitingCount','workingCount','blockedCount','unreadCount','readCount'][i],num(t).format(count),count)}).filter(Boolean).join(' · ') || t('nothingRunning')
 }
 const timeout = promise => new Promise((resolve,reject) => {
   const timer = setTimeout(() => reject(new Error('timeout')), 4000)
