@@ -287,6 +287,13 @@ test('locale bundles format numbers and durations and saved scope is explicit', 
     assert.equal(h.age(0, 120, t), locale === 'en' ? '2 min ago' : 'il y a 2 min')
     assert.match(h.usage({calls:1,tokens:1500},t), locale === 'en' ? /1\.5K/ : /1,5\s*k/)
   }
+  assert.equal(h.bundles.fr.blockedCount('1',1),'1 bloquée')
+  assert.equal(h.bundles.fr.blockedCount('2',2),'2 bloquées')
+  assert.equal(h.bundles.fr.unreadCount('1',1),'1 finie, non lue')
+  assert.equal(h.bundles.fr.unreadCount('2',2),'2 finies, non lues')
+  assert.equal(h.bundles.fr.readCount('1',1),'1 finie, lue')
+  assert.equal(h.bundles.fr.readCount('2',2),'2 finies, lues')
+  assert.equal(h.bundles.en.blockedCount('1',1),'1 blocked')
   assert.equal(h.viewValue({allProfiles:true}).allProfiles,true)
   assert.equal(h.viewValue({allProfiles:'true'}).allProfiles,false)
 })
